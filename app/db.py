@@ -247,6 +247,10 @@ def _migrate_document_preview_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE documents ADD COLUMN preview_size_bytes INTEGER NOT NULL DEFAULT 0")
     if "preview_version" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN preview_version INTEGER NOT NULL DEFAULT 0")
+    if "preview_source" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_source TEXT NOT NULL DEFAULT 'auto'")
+    if "preview_focus" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_focus TEXT NOT NULL DEFAULT '50% 0%'")
 
 
 def init_db(db_path: Path, posters_dir: Path | None = None) -> None:

@@ -3,6 +3,14 @@
 (function () {
   "use strict";
 
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   // 1. Global keyboard shortcut: press "/" to focus search input
   document.addEventListener("keydown", function (e) {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -641,14 +649,6 @@
       });
     }
 
-    function escapeHtml(str) {
-      return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
     function addAttachedMedia(item) {
       if (!attachedList) return;
       const div = document.createElement("div");
@@ -833,5 +833,225 @@
         })
         .catch(function () {});
     }, pollMs);
+  }
+
+  // 8. Excel Custom Cover Picker Modal (upload from PC or pick from vault + focus + reset)
+  const coverModal = document.querySelector("[data-excel-cover-modal]");
+  if (coverModal) {
+    const titleEl = coverModal.querySelector("[data-cover-modal-title]");
+    const sourceEl = coverModal.querySelector("[data-cover-modal-source-label]");
+    const imgEl = coverModal.querySelector("[data-cover-modal-img]");
+    const focusBar = coverModal.querySelector("[data-cover-focus-bar]");
+    const dropzone = coverModal.querySelector("[data-cover-dropzone]");
+    const fileInput = coverModal.querySelector("[data-cover-file-input]");
+    const fileTrigger = coverModal.querySelector("[data-cover-file-trigger]");
+    const statusEl = coverModal.querySelector("[data-cover-modal-status]");
+    const resetBtn = coverModal.querySelector("[data-cover-reset]");
+    const vaultSearch = coverModal.querySelector("[data-cover-vault-search]");
+    const vaultGrid = coverModal.querySelector("[data-cover-vault-grid]");
+
+    let activeDocId = "";
+    let activeFocus = "50% 0%";
+    let activeSource = "auto";
+    let vaultTimer = null;
+    let vaultLoaded = false;
+
+    function syncCoverUi(docId, previewUrl, source, focus) {
+      activeSource = source || "auto";
+      activeFocus = focus || (activeSource === "custom" ? "50% 25%" : "50% 0%");
+
+      if (imgEl) {
+        imgEl.src = previewUrl;
+        imgEl.style.setProperty("--poster-focus", activeFocus);
+      }
+      if (sourceEl) {
+        sourceEl.textContent = activeSource === "custom" ? "Ảnh tự chọn" : "Ảnh bảng tự động";
+      }
+      if (resetBtn) {
+        resetBtn.classList.toggle("hidden", activeSource !== "custom");
+      }
+      if (focusBar) {
+        focusBar.classList.toggle("hidden", activeSource !== "custom");
+        focusBar.querySelectorAll("[data-cover-focus]").forEach(function (btn) {
+          btn.classList.toggle("is-active", btn.dataset.coverFocus === activeFocus);
+        });
+      }
+
+      // Live-update all card & detail images on the current page
+      document.querySelectorAll('[data-doc-preview-img="' + docId + '"]').forEach(function (el) {
+        el.src = previewUrl;
+        el.style.setProperty("--poster-focus", activeFocus);
+      });
+      document.querySelectorAll('[data-open-cover-picker="' + docId + '"]').forEach(function (btn) {
+        btn.dataset.previewUrl = previewUrl;
+        btn.dataset.previewSource = activeSource;
+        btn.dataset.previewFocus = activeFocus;
+      });
+    }
+
+    function setModalStatus(text, isError) {
+      if (!statusEl) return;
+      statusEl.textContent = text;
+      statusEl.style.color = isError ? "var(--err-ink)" : "var(--ok-ink)";
+    }
+
+    async function applyCoverFormData(fd, pendingMsg, doneMsg) {
+      if (!activeDocId) return;
+      setModalStatus(pendingMsg, false);
+      try {
+        const res = await fetch("/api/documents/" + activeDocId + "/cover", {
+          method: "POST",
+          body: fd,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error((data && data.detail) || "Không thể lưu ảnh bìa.");
+        }
+        syncCoverUi(activeDocId, data.preview_url, data.preview_source, data.preview_focus);
+        setModalStatus(doneMsg, false);
+      } catch (err) {
+        setModalStatus((err && err.message) || "Không thể lưu ảnh bìa.", true);
+      }
+    }
+
+    function loadVaultCovers(query) {
+      if (!vaultGrid) return;
+      vaultGrid.innerHTML = '<div class="field-hint" style="grid-column:1/-1;">Đang tải ảnh từ kho…</div>';
+      fetch("/api/media/covers?q=" + encodeURIComponent(query || "") + "&limit=24")
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          vaultLoaded = true;
+          vaultGrid.innerHTML = "";
+          const items = (data && data.items) || [];
+          if (items.length === 0) {
+            vaultGrid.innerHTML = '<div class="field-hint" style="grid-column:1/-1;">Không thấy ảnh/clip nào khớp.</div>';
+            return;
+          }
+          items.forEach(function (item) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "cover-vault-item";
+            btn.title = item.display_title + " (" + item.collection_label + ")";
+            btn.innerHTML =
+              '<div class="poster-frame">' +
+                '<img src="' + escapeHtml(item.poster_url) + '" alt="" loading="lazy" style="--poster-focus:' + escapeHtml(item.poster_focus || "50% 25%") + ';">' +
+              '</div>' +
+              '<span class="cover-vault-item-title">' + escapeHtml(item.display_title) + "</span>";
+            btn.addEventListener("click", function () {
+              const fd = new FormData();
+              fd.append("media_id", String(item.id));
+              applyCoverFormData(fd, "Đang áp dụng ảnh từ kho…", "Đã cập nhật ảnh bìa từ kho Lụy AKB ✓");
+            });
+            vaultGrid.appendChild(btn);
+          });
+        })
+        .catch(function () {
+          vaultGrid.innerHTML = '<div class="field-hint" style="grid-column:1/-1;">Không tải được danh sách ảnh.</div>';
+        });
+    }
+
+    document.addEventListener("click", function (e) {
+      const openBtn = e.target.closest("[data-open-cover-picker]");
+      if (openBtn) {
+        activeDocId = openBtn.dataset.openCoverPicker || "";
+        if (titleEl) titleEl.textContent = openBtn.dataset.docTitle || "Workbook Excel";
+        syncCoverUi(
+          activeDocId,
+          openBtn.dataset.previewUrl || "/documents/" + activeDocId + "/preview",
+          openBtn.dataset.previewSource || "auto",
+          openBtn.dataset.previewFocus || "50% 0%"
+        );
+        if (statusEl) statusEl.textContent = "";
+        if (fileInput) fileInput.value = "";
+        if (!vaultLoaded) loadVaultCovers("");
+        if (typeof coverModal.showModal === "function") {
+          coverModal.showModal();
+        } else {
+          coverModal.setAttribute("open", "open");
+        }
+        return;
+      }
+
+      if (e.target.closest("[data-cover-modal-close]")) {
+        if (typeof coverModal.close === "function") coverModal.close();
+        else coverModal.removeAttribute("open");
+      }
+    });
+
+    // Click backdrop to close
+    coverModal.addEventListener("click", function (e) {
+      if (e.target === coverModal && typeof coverModal.close === "function") {
+        coverModal.close();
+      }
+    });
+
+    if (fileTrigger && fileInput) {
+      fileTrigger.addEventListener("click", function () {
+        fileInput.click();
+      });
+      fileInput.addEventListener("change", function () {
+        if (!fileInput.files || !fileInput.files[0]) return;
+        const fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        applyCoverFormData(fd, "Đang tải và lưu ảnh bìa…", "Đã lưu ảnh bìa mới ✓");
+      });
+    }
+
+    if (dropzone) {
+      ["dragenter", "dragover"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          dropzone.classList.add("is-dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          dropzone.classList.remove("is-dragover");
+        });
+      });
+      dropzone.addEventListener("drop", function (e) {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || !files[0]) return;
+        const fd = new FormData();
+        fd.append("file", files[0]);
+        applyCoverFormData(fd, "Đang tải và lưu ảnh bìa…", "Đã lưu ảnh bìa mới ✓");
+      });
+    }
+
+    if (focusBar) {
+      focusBar.addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-cover-focus]");
+        if (!btn) return;
+        const fd = new FormData();
+        fd.append("focus", btn.dataset.coverFocus || "50% 25%");
+        applyCoverFormData(fd, "Đang lưu khung ảnh…", "Đã lưu vị trí căn khung ✓");
+      });
+    }
+
+    if (resetBtn) {
+      resetBtn.addEventListener("click", async function () {
+        if (!activeDocId) return;
+        setModalStatus("Đang khôi phục ảnh bảng tính tự động…", false);
+        try {
+          const res = await fetch("/api/documents/" + activeDocId + "/cover", { method: "DELETE" });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error("Không thể khôi phục.");
+          syncCoverUi(activeDocId, data.preview_url, data.preview_source, data.preview_focus);
+          setModalStatus("Đã quay về ảnh bảng tính tự động ✓", false);
+        } catch (_err) {
+          setModalStatus("Không thể khôi phục ảnh bảng tính.", true);
+        }
+      });
+    }
+
+    if (vaultSearch) {
+      vaultSearch.addEventListener("input", function () {
+        clearTimeout(vaultTimer);
+        vaultTimer = setTimeout(function () {
+          loadVaultCovers(vaultSearch.value);
+        }, 200);
+      });
+    }
   }
 })();

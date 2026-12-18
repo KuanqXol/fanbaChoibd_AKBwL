@@ -18,7 +18,12 @@ from PIL import Image, ImageOps, ImageStat
 
 from app.config import AppConfig, load_config
 from app.db import create_sqlite_backup, get_db, init_db
-from app.excel_preview import ensure_excel_preview
+from app.excel_preview import (
+    ensure_excel_preview,
+    reset_excel_cover_to_auto,
+    save_custom_excel_cover,
+    update_excel_cover_focus,
+)
 from app.scanner import list_all_txt_files_in_source, scan_library
 from app.seed import seed_initial_posts
 from app.watcher import VaultWatcher
@@ -628,6 +633,84 @@ def create_app(
             media_type="image/jpeg",
             headers={"Cache-Control": cache_header},
         )
+
+    @app.post("/api/documents/{doc_id}/cover")
+    async def upload_document_cover(
+        doc_id: int,
+        file: UploadFile | None = File(default=None),
+        media_id: str = Form(default=""),
+        focus: str = Form(default=""),
+    ):
+        raw_bytes: bytes | None = None
+        if file is not None and file.filename:
+            raw_bytes = await file.read()
+        elif media_id.strip().isdigit():
+            mid = int(media_id.strip())
+            with get_db(cfg.db_path) as conn:
+                mrow = conn.execute(
+                    "SELECT id, rel_path, media_type, is_missing FROM media WHERE id = ?",
+                    (mid,),
+                ).fetchone()
+            if not mrow:
+                raise HTTPException(status_code=404, detail="Không tìm thấy ảnh/clip đã chọn trong kho.")
+            if mrow["media_type"] == "image" and not mrow["is_missing"]:
+                src = _resolve_media_file(cfg, mrow["rel_path"])
+                raw_bytes = src.read_bytes()
+            else:
+                poster = _poster_path(cfg, mid)
+                if not poster.is_file():
+                    raise HTTPException(status_code=404, detail="Clip này chưa có ảnh bìa.")
+                raw_bytes = poster.read_bytes()
+
+        with get_db(cfg.db_path) as conn:
+            try:
+                if raw_bytes is not None:
+                    result = save_custom_excel_cover(conn, cfg, doc_id, raw_bytes, focus=focus)
+                elif focus.strip():
+                    result = update_excel_cover_focus(conn, doc_id, focus)
+                else:
+                    raise ValueError("Vui lòng chọn ảnh từ máy hoặc từ kho Lụy AKB.")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse({"ok": True, **result})
+
+    @app.delete("/api/documents/{doc_id}/cover")
+    def reset_document_cover(doc_id: int):
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+            if not doc or doc["doc_kind"] != "excel":
+                raise HTTPException(status_code=404, detail="Không tìm thấy workbook Excel.")
+            result = reset_excel_cover_to_auto(conn, cfg, doc)
+        return JSONResponse({"ok": True, **result})
+
+    @app.get("/api/media/covers")
+    def api_media_covers(
+        q: str = Query(default=""),
+        limit: int = Query(default=24, ge=1, le=60),
+    ):
+        with get_db(cfg.db_path) as conn:
+            items, _ = search_media(conn, q=q)
+        picked: list[dict[str, Any]] = []
+        # Show photos first, then videos that have posters
+        ordered = sorted(items, key=lambda m: (0 if m["media_type"] == "image" else 1))
+        for m in ordered:
+            if m.get("is_missing"):
+                continue
+            if not has_poster_fn(m):
+                continue
+            picked.append(
+                {
+                    "id": m["id"],
+                    "display_title": m["display_title"],
+                    "collection_label": m["collection_label"],
+                    "media_type": m["media_type"],
+                    "poster_url": poster_url_fn(m),
+                    "poster_focus": poster_focus_fn(m),
+                }
+            )
+            if len(picked) >= limit:
+                break
+        return JSONResponse({"items": picked})
 
     # ------------------------------------------------------------------
     # 2B. TÀI LIỆU & VIDEO DÀI (DOCUMENTS) + GHI CHÚ KHO (NOTES)

@@ -115,3 +115,112 @@ def test_excel_dedicated_page_previews_fallback_and_selective_invalidation(
         assert r_search.status_code == 200
         assert "AKBINGO!.xlsx" in r_search.text
         assert "bên lề/AKBINGO.xlsx" in r_search.text
+
+
+def test_excel_custom_cover_upload_vault_pick_preserve_and_reset(tmp_path: Path):
+    import io
+    import json
+    from PIL import Image
+
+    from app.db import init_db
+
+    src = tmp_path / "vault"
+    (src / "bên lề").mkdir(parents=True)
+    wb_path = src / "bên lề" / "Shukan.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Shukan"
+    ws.append(["Tập", "Tên"])
+    ws.append(["001", "Mở màn"])
+    wb.save(str(wb_path))
+
+    # Also add a real photo in the vault so we can test picking from library
+    vault_photo = src / "Choibd.jpg"
+    Image.new("RGB", (400, 600), (195, 70, 95)).save(vault_photo, format="JPEG")
+
+    cfg = AppConfig(
+        source_dir=src,
+        data_dir=tmp_path / "data",
+        max_file_bytes=1024 * 1024 * 1024,
+    )
+    cfg.ensure_data_dirs()
+    init_db(cfg.db_path, posters_dir=cfg.posters_dir)
+    scan_library(cfg)
+
+    app = create_app(cfg, auto_init_scan=False, enable_watcher=False)
+    with TestClient(app) as client:
+        assert client.get("/excel").status_code == 200
+        with get_db(cfg.db_path) as conn:
+            doc = dict(conn.execute("SELECT * FROM documents WHERE doc_kind = 'excel'").fetchone())
+            photo = dict(conn.execute("SELECT * FROM media WHERE media_type = 'image'").fetchone())
+        doc_id = doc["id"]
+
+        # 1. Upload a custom PNG image from PC
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 400), (40, 160, 120)).save(buf, format="PNG")
+        r_up = client.post(
+            f"/api/documents/{doc_id}/cover",
+            files={"file": ("my_cover.png", buf.getvalue(), "image/png")},
+        )
+        assert r_up.status_code == 200
+        up_data = r_up.json()
+        assert up_data["ok"] is True
+        assert up_data["preview_source"] == "custom"
+        assert (cfg.covers_dir / f"doc_{doc_id}.jpg").is_file()
+
+        # Serving /preview returns the custom greenish JPEG
+        r_img = client.get(up_data["preview_url"])
+        assert r_img.status_code == 200
+        with Image.open(io.BytesIO(r_img.content)) as im:
+            px = im.getpixel((im.width // 2, im.height // 2))
+            assert px[1] > px[0] and px[1] > px[2]  # clearly green custom image
+
+        # 2. Update framing focus
+        r_focus = client.post(f"/api/documents/{doc_id}/cover", data={"focus": "50% 20%"})
+        assert r_focus.status_code == 200
+        assert r_focus.json()["preview_focus"] == "50% 20%"
+
+        # 3. Edit the underlying .xlsx and rescan -> metadata refreshes, custom cover stays!
+        time.sleep(0.05)
+        wb2 = openpyxl.Workbook()
+        ws2 = wb2.active
+        ws2.title = "Shukan"
+        ws2.append(["Tập", "Tên"])
+        ws2.append(["001", "Mở màn"])
+        ws2.append(["002", "Tập 2"])
+        ws_b = wb2.create_sheet("Bonus")
+        ws_b.append(["Note"])
+        ws_b.append(["Thêm sheet mới"])
+        wb2.save(str(wb_path))
+        scan_library(cfg)
+        assert client.get("/excel").status_code == 200
+        with get_db(cfg.db_path) as conn:
+            doc_after = dict(conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone())
+        assert doc_after["preview_source"] == "custom"
+        assert json.loads(doc_after["preview_meta_json"])["sheet_count"] == 2
+
+        # 4. Pick cover from existing vault library via /api/media/covers
+        r_list = client.get("/api/media/covers?q=Choibd")
+        assert r_list.status_code == 200
+        assert any(m["id"] == photo["id"] for m in r_list.json()["items"])
+
+        r_pick = client.post(
+            f"/api/documents/{doc_id}/cover",
+            data={"media_id": str(photo["id"])},
+        )
+        assert r_pick.status_code == 200
+        pick_data = r_pick.json()
+        assert pick_data["preview_source"] == "custom"
+        assert pick_data["preview_focus"] == "50% 20%"  # portrait photo smart crop
+
+        # 5. Reset back to automatic Excel table preview
+        r_reset = client.delete(f"/api/documents/{doc_id}/cover")
+        assert r_reset.status_code == 200
+        reset_data = r_reset.json()
+        assert reset_data["preview_source"] == "auto"
+        assert reset_data["preview_focus"] == "50% 0%"
+        assert not (cfg.covers_dir / f"doc_{doc_id}.jpg").exists()
+
+        r_auto_img = client.get(reset_data["preview_url"])
+        assert r_auto_img.status_code == 200
+        assert r_auto_img.content[:2] == b"\xff\xd8"

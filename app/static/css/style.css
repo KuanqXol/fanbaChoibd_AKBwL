@@ -1672,6 +1672,150 @@ img, video {
   border-color: var(--ink-muted);
 }
 
+/* Excel Custom Cover Picker Modal */
+.cover-modal {
+  width: min(920px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 64px rgba(24, 34, 52, 0.24);
+  overflow: hidden;
+}
+.cover-modal::backdrop {
+  background: rgba(20, 29, 46, 0.56);
+  backdrop-filter: blur(2px);
+}
+.cover-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.cover-modal-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+.cover-modal-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 1.25rem;
+  padding: 1.15rem 1.25rem 1.25rem;
+  max-height: calc(100vh - 7.5rem);
+  overflow-y: auto;
+}
+.cover-modal-preview-col,
+.cover-modal-vault-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.cover-modal-preview {
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.cover-focus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.cover-upload-box {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  text-align: center;
+  transition: border-color var(--transition), background var(--transition);
+}
+.cover-upload-box.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cover-modal-status {
+  min-height: 1.2em;
+}
+.cover-modal-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
+}
+.cover-vault-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.cover-vault-head .filter-search {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+.cover-vault-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+.cover-vault-item {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  padding: 0.28rem;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  transition: border-color var(--transition), transform var(--transition);
+}
+.cover-vault-item:hover {
+  border-color: var(--accent);
+}
+.cover-vault-item .poster-frame {
+  aspect-ratio: 16 / 10;
+  border-radius: 4px;
+}
+.cover-vault-item-title {
+  font-size: 0.74rem;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.1rem;
+}
+
+@media (max-width: 760px) {
+  .cover-modal-body {
+    grid-template-columns: 1fr;
+  }
+  .cover-vault-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-height: 240px;
+  }
+}
+
 .hidden {
   display: none !important;
 }

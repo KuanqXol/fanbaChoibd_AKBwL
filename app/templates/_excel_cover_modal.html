@@ -1,0 +1,65 @@
+<dialog class="cover-modal" data-excel-cover-modal aria-labelledby="excel-cover-modal-title">
+  <div class="cover-modal-head">
+    <div>
+      <div class="kicker" style="margin-bottom:0.15rem;">
+        <span class="kicker-accent">Ảnh bìa Excel</span>
+        <span class="kicker-sep">·</span>
+        <span data-cover-modal-source-label>Ảnh bảng tự động</span>
+      </div>
+      <h2 id="excel-cover-modal-title" class="cover-modal-title" data-cover-modal-title>Chọn ảnh bìa</h2>
+    </div>
+    <button type="button" class="live-change-dismiss" data-cover-modal-close aria-label="Đóng">✕</button>
+  </div>
+
+  <div class="cover-modal-body">
+    <div class="cover-modal-preview-col">
+      <div class="poster-frame cover-modal-preview">
+        <img src="" alt="Ảnh bìa hiện tại" data-cover-modal-img style="--poster-focus: 50% 0%;">
+      </div>
+
+      <div class="cover-focus-bar" data-cover-focus-bar>
+        <span class="field-hint">Căn khung:</span>
+        <button type="button" class="chip" data-cover-focus="50% 20%">Trên</button>
+        <button type="button" class="chip" data-cover-focus="50% 35%">Giữa trên</button>
+        <button type="button" class="chip" data-cover-focus="50% 50%">Giữa</button>
+        <button type="button" class="chip" data-cover-focus="50% 75%">Dưới</button>
+      </div>
+
+      <div class="cover-upload-box" data-cover-dropzone>
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/jfif,.jpg,.jpeg,.png,.webp,.jfif"
+          class="hidden"
+          data-cover-file-input
+        >
+        <button type="button" class="btn btn-primary btn-sm" data-cover-file-trigger>
+          Chọn ảnh từ máy tính…
+        </button>
+        <span class="field-hint">hoặc kéo thả ảnh (.jpg, .png, .webp) vào khung này</span>
+      </div>
+
+      <div class="cover-modal-status field-hint" data-cover-modal-status role="status" aria-live="polite"></div>
+
+      <div class="cover-modal-footer-actions">
+        <button type="button" class="btn btn-sm hidden" data-cover-reset>
+          ↺ Dùng lại ảnh bảng tính tự động
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost" data-cover-modal-close>Xong</button>
+      </div>
+    </div>
+
+    <div class="cover-modal-vault-col">
+      <div class="cover-vault-head">
+        <strong>Hoặc chọn từ kho Lụy AKB</strong>
+        <input
+          type="search"
+          class="filter-search"
+          placeholder="Tìm ảnh/clip trong kho (VD: Mayuyu, Acchan, AKBINGO)…"
+          aria-label="Tìm ảnh hoặc clip trong kho Lụy AKB"
+          data-cover-vault-search
+        >
+      </div>
+      <div class="cover-vault-grid" data-cover-vault-grid></div>
+    </div>
+  </div>
+</dialog>

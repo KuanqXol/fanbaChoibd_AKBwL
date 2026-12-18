@@ -6,7 +6,7 @@
     <div>
       <h1 class="section-title" style="font-size:1.6rem;">Thư viện</h1>
       <div class="field-hint">
-        Đang hiện <strong>{{ items | length }}</strong> bảng tính Excel · ảnh xem trước sinh từ dữ liệu thật trong workbook
+        Đang hiện <strong>{{ items | length }}</strong> bảng tính Excel · có thể giữ ảnh bảng tính tự động hoặc tự chọn ảnh bìa riêng
       </div>
     </div>
 
@@ -92,7 +92,7 @@
         <article class="media-card">
           <a href="/documents/{{ d.id }}{{ ret_q }}">
             <div class="poster-frame">
-              {% if not d.is_missing %}
+              {% if not d.is_missing or d.preview_source == 'custom' %}
                 <img
                   src="/documents/{{ d.id }}/preview?v={{ d.preview_version or 1 }}"
                   alt="Xem trước bảng tính {{ d.display_title }}"
@@ -100,7 +100,8 @@
                   height="300"
                   loading="lazy"
                   decoding="async"
-                  style="--poster-focus: 50% 0%;"
+                  data-doc-preview-img="{{ d.id }}"
+                  style="--poster-focus: {{ d.preview_focus or ('50% 25%' if d.preview_source == 'custom' else '50% 0%') }};"
                 >
                 {% if meta.sheet_count %}
                   <span class="media-corner-tag">{{ meta.sheet_count }} sheet</span>
@@ -150,9 +151,21 @@
                   <a class="btn btn-sm" href="/documents/{{ d.id }}{{ ret_q }}">Xem trạng thái</a>
                 {% endif %}
               </div>
-              {% if not d.is_missing %}
-                <button type="button" class="btn btn-sm btn-ghost" data-reveal-doc="{{ d.id }}" title="Hiện trong Explorer">Thư mục</button>
-              {% endif %}
+              <div class="header-actions" style="gap:0.25rem;">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  data-open-cover-picker="{{ d.id }}"
+                  data-doc-title="{{ d.display_title }}"
+                  data-preview-url="/documents/{{ d.id }}/preview?v={{ d.preview_version or 1 }}"
+                  data-preview-source="{{ d.preview_source or 'auto' }}"
+                  data-preview-focus="{{ d.preview_focus or ('50% 25%' if d.preview_source == 'custom' else '50% 0%') }}"
+                  title="Tự chọn ảnh bìa cho workbook này"
+                >Đổi ảnh</button>
+                {% if not d.is_missing %}
+                  <button type="button" class="btn btn-sm btn-ghost" data-reveal-doc="{{ d.id }}" title="Hiện trong Explorer">Thư mục</button>
+                {% endif %}
+              </div>
             </div>
           </div>
         </article>
@@ -165,4 +178,6 @@
       <a class="btn" href="/excel">Xem toàn bộ mục Excel</a>
     </div>
   {% endif %}
+
+  {% include "_excel_cover_modal.html" %}
 {% endblock %}

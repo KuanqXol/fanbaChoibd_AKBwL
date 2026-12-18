@@ -76,7 +76,8 @@
         <img
           src="/documents/{{ doc.id }}/preview?v={{ doc.preview_version or 1 }}"
           alt="Xem trước bảng tính {{ doc.display_title }}"
-          style="--poster-focus: 50% 0%;"
+          data-doc-preview-img="{{ doc.id }}"
+          style="--poster-focus: {{ doc.preview_focus or ('50% 25%' if doc.preview_source == 'custom' else '50% 0%') }};"
         >
       </div>
       {% if meta.sheet_names %}
@@ -86,10 +87,20 @@
       {% endif %}
       <div class="header-actions" style="margin-top:0.9rem;flex-wrap:wrap;">
         <button type="button" class="btn btn-primary" data-open-doc="{{ doc.id }}">Mở tệp gốc trong Excel</button>
+        <button
+          type="button"
+          class="btn"
+          data-open-cover-picker="{{ doc.id }}"
+          data-doc-title="{{ doc.display_title }}"
+          data-preview-url="/documents/{{ doc.id }}/preview?v={{ doc.preview_version or 1 }}"
+          data-preview-source="{{ doc.preview_source or 'auto' }}"
+          data-preview-focus="{{ doc.preview_focus or ('50% 25%' if doc.preview_source == 'custom' else '50% 0%') }}"
+        >Đổi ảnh bìa</button>
         <button type="button" class="btn" data-reveal-doc="{{ doc.id }}">Hiện trong Explorer</button>
         <a class="btn btn-ghost" href="/excel">← Mục Excel</a>
       </div>
     </section>
+    {% include "_excel_cover_modal.html" %}
   {% else %}
     <section class="panel-card" style="max-width:720px;">
       <h2>Mở trực tiếp từ kho cục bộ</h2>

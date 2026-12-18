@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -7,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import openpyxl
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.config import AppConfig
+from app.services import validate_poster_focus
 
 PREVIEW_W = 960
 PREVIEW_H = 600
@@ -386,6 +388,129 @@ def render_workbook_preview_image(
     im.save(dest_path, format="JPEG", quality=86, optimize=True)
 
 
+def custom_excel_cover_path(config: AppConfig, doc_id: int) -> Path:
+    """Persistent path (outside disposable cache) for user-chosen workbook cover images."""
+    return config.covers_dir / f"doc_{doc_id}.jpg"
+
+
+def save_custom_excel_cover(
+    conn: sqlite3.Connection,
+    config: AppConfig,
+    doc_id: int,
+    raw_bytes: bytes,
+    *,
+    focus: str = "",
+) -> dict[str, Any]:
+    """Validate, optimize, and save a user-selected cover image for an Excel document."""
+    if not raw_bytes:
+        raise ValueError("Tệp ảnh rỗng.")
+    if len(raw_bytes) > 12 * 1024 * 1024:
+        raise ValueError("Ảnh quá lớn (tối đa 12 MB).")
+
+    row = conn.execute(
+        "SELECT id, doc_kind, preview_version FROM documents WHERE id = ?", (doc_id,)
+    ).fetchone()
+    if not row or row["doc_kind"] != "excel":
+        raise ValueError("Không tìm thấy workbook Excel.")
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode != "RGB":
+                im = im.convert("RGB")
+            is_portrait = im.height > im.width
+            im.thumbnail((1200, 900), Image.Resampling.LANCZOS)
+            dest = custom_excel_cover_path(config, doc_id)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            im.save(dest, format="JPEG", quality=88, optimize=True)
+    except Exception as exc:
+        raise ValueError(f"Tệp ảnh không hợp lệ: {exc}") from exc
+
+    resolved_focus = (
+        validate_poster_focus(focus)
+        if focus.strip()
+        else ("50% 20%" if is_portrait else "50% 35%")
+    )
+    new_ver = int(row["preview_version"] or 0) + 1
+    conn.execute(
+        """
+        UPDATE documents
+        SET preview_source = 'custom', preview_focus = ?, preview_version = ?
+        WHERE id = ?
+        """,
+        (resolved_focus, new_ver, doc_id),
+    )
+    return {
+        "preview_url": f"/documents/{doc_id}/preview?v={new_ver}",
+        "preview_version": new_ver,
+        "preview_source": "custom",
+        "preview_focus": resolved_focus,
+    }
+
+
+def update_excel_cover_focus(
+    conn: sqlite3.Connection,
+    doc_id: int,
+    focus: str,
+) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT id, doc_kind, preview_source, preview_version FROM documents WHERE id = ?",
+        (doc_id,),
+    ).fetchone()
+    if not row or row["doc_kind"] != "excel":
+        raise ValueError("Không tìm thấy workbook Excel.")
+    resolved_focus = validate_poster_focus(focus)
+    conn.execute(
+        "UPDATE documents SET preview_focus = ? WHERE id = ?",
+        (resolved_focus, doc_id),
+    )
+    ver = int(row["preview_version"] or 1)
+    return {
+        "preview_url": f"/documents/{doc_id}/preview?v={ver}",
+        "preview_version": ver,
+        "preview_source": row["preview_source"] or "auto",
+        "preview_focus": resolved_focus,
+    }
+
+
+def reset_excel_cover_to_auto(
+    conn: sqlite3.Connection,
+    config: AppConfig,
+    doc: dict[str, Any],
+) -> dict[str, Any]:
+    """Remove custom cover and restore the auto-generated Excel table preview."""
+    doc_id = int(doc["id"])
+    custom_path = custom_excel_cover_path(config, doc_id)
+    if custom_path.is_file():
+        try:
+            custom_path.unlink()
+        except OSError:
+            pass
+
+    new_ver = int(doc.get("preview_version") or 0) + 1
+    conn.execute(
+        """
+        UPDATE documents
+        SET preview_source = 'auto', preview_focus = '50% 0%', preview_version = ?, preview_mtime_ns = 0
+        WHERE id = ?
+        """,
+        (new_ver, doc_id),
+    )
+    doc["preview_source"] = "auto"
+    doc["preview_focus"] = "50% 0%"
+    doc["preview_version"] = new_ver
+    doc["preview_mtime_ns"] = 0
+
+    ensure_excel_preview(conn, config, doc)
+    final_ver = int(doc.get("preview_version") or new_ver)
+    return {
+        "preview_url": f"/documents/{doc_id}/preview?v={final_ver}",
+        "preview_version": final_ver,
+        "preview_source": "auto",
+        "preview_focus": "50% 0%",
+    }
+
+
 def ensure_excel_preview(
     conn: sqlite3.Connection,
     config: AppConfig,
@@ -393,26 +518,54 @@ def ensure_excel_preview(
 ) -> tuple[Path | None, dict[str, Any]]:
     """
     Ensure cached preview JPEG & metadata exist and are fresh for this Excel document.
-    Only regenerates when (size_bytes, mtime_ns) changed or cache file is missing.
+    - If the user has chosen a custom cover image, preserve and serve it even when the workbook edits or rescans.
+    - Metadata (sheet names/counts) still refreshes selectively when (size_bytes, mtime_ns) changes.
     """
     doc_id = int(doc["id"])
     dest = config.excel_previews_dir / f"{doc_id}.jpg"
+    custom_dest = custom_excel_cover_path(config, doc_id)
+    has_custom = (
+        (doc.get("preview_source") or "auto") == "custom"
+        and custom_dest.is_file()
+        and custom_dest.stat().st_size > 0
+    )
+
     cur_mtime = int(doc.get("mtime_ns") or 0)
     cur_size = int(doc.get("size_bytes") or 0)
     cached_mtime = int(doc.get("preview_mtime_ns") or 0)
     cached_size = int(doc.get("preview_size_bytes") or 0)
 
-    # Fast cache hit: file exists and matches current (size, mtime)
-    if (
-        dest.is_file()
-        and dest.stat().st_size > 0
-        and cached_mtime == cur_mtime
+    meta_fresh = (
+        cached_mtime == cur_mtime
         and cached_size == cur_size
-        and doc.get("preview_meta_json")
+        and bool(doc.get("preview_meta_json"))
         and doc.get("preview_meta_json") != "{}"
+    )
+
+    # Fast cache hit for custom cover
+    if has_custom and meta_fresh:
+        try:
+            meta = json.loads(doc["preview_meta_json"])
+            return custom_dest, meta
+        except json.JSONDecodeError:
+            pass
+
+    # Fast cache hit for auto preview
+    if (
+        not has_custom
+        and dest.is_file()
+        and dest.stat().st_size > 0
+        and meta_fresh
     ):
         try:
             meta = json.loads(doc["preview_meta_json"])
+            if (doc.get("preview_source") or "auto") == "custom":
+                conn.execute(
+                    "UPDATE documents SET preview_source = 'auto', preview_focus = '50% 0%' WHERE id = ?",
+                    (doc_id,),
+                )
+                doc["preview_source"] = "auto"
+                doc["preview_focus"] = "50% 0%"
             return dest, meta
         except json.JSONDecodeError:
             pass
@@ -427,16 +580,9 @@ def ensure_excel_preview(
             "sheet_name": "",
             "sheet_names": [],
         }
-        return None, meta
+        return (custom_dest if has_custom else None), meta
 
     sample = extract_workbook_sample(file_path)
-    render_workbook_preview_image(
-        dest,
-        title=doc["display_title"],
-        folder_label=doc["collection_label"],
-        filename=doc["filename"],
-        sample=sample,
-    )
     meta = {
         "status": sample.get("status", "empty"),
         "status_label": sample.get("status_label", ""),
@@ -444,12 +590,35 @@ def ensure_excel_preview(
         "sheet_name": sample.get("sheet_name") or "",
         "sheet_names": sample.get("sheet_names") or [],
     }
+
+    if has_custom:
+        conn.execute(
+            """
+            UPDATE documents
+            SET preview_meta_json = ?, preview_mtime_ns = ?, preview_size_bytes = ?
+            WHERE id = ?
+            """,
+            (json.dumps(meta, ensure_ascii=False), cur_mtime, cur_size, doc_id),
+        )
+        doc["preview_meta_json"] = json.dumps(meta, ensure_ascii=False)
+        doc["preview_mtime_ns"] = cur_mtime
+        doc["preview_size_bytes"] = cur_size
+        return custom_dest, meta
+
+    render_workbook_preview_image(
+        dest,
+        title=doc["display_title"],
+        folder_label=doc["collection_label"],
+        filename=doc["filename"],
+        sample=sample,
+    )
     prev_ver = int(doc.get("preview_version") or 0)
     new_ver = prev_ver + 1
     conn.execute(
         """
         UPDATE documents
-        SET preview_meta_json = ?, preview_mtime_ns = ?, preview_size_bytes = ?, preview_version = ?
+        SET preview_meta_json = ?, preview_mtime_ns = ?, preview_size_bytes = ?,
+            preview_version = ?, preview_source = 'auto', preview_focus = '50% 0%'
         WHERE id = ?
         """,
         (json.dumps(meta, ensure_ascii=False), cur_mtime, cur_size, new_ver, doc_id),
@@ -458,4 +627,6 @@ def ensure_excel_preview(
     doc["preview_mtime_ns"] = cur_mtime
     doc["preview_size_bytes"] = cur_size
     doc["preview_version"] = new_ver
+    doc["preview_source"] = "auto"
+    doc["preview_focus"] = "50% 0%"
     return dest, meta
