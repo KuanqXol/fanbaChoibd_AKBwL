@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Lụy AKB{% endblock %} — Nhật ký cá nhân</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Lora:ital,wght@0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Chuyển tới nội dung chính</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Lụy AKB</span>
+        <span class="brand-sub">Sổ lưu niệm</span>
+      </a>
+
+      <nav class="main-nav" aria-label="Điều hướng chính">
+        <a class="nav-link {% if active_nav == 'home' %}is-active{% endif %}" href="/">
+          Nhật ký <span class="nav-count">{{ nav_counts.published }}</span>
+        </a>
+        <a class="nav-link {% if active_nav == 'library' %}is-active{% endif %}" href="/library">
+          Thư viện <span class="nav-count">{{ nav_counts.media }}</span>
+        </a>
+        <a class="nav-link {% if active_nav == 'saved' %}is-active{% endif %}" href="/saved">
+          Đã lưu <span class="nav-count">{{ nav_counts.saved_posts + nav_counts.saved_media }}</span>
+        </a>
+        <a class="nav-link {% if active_nav == 'settings' %}is-active{% endif %}" href="/settings">
+          Kho &amp; Sao lưu
+        </a>
+      </nav>
+
+      <form class="header-search" action="{% if active_nav == 'library' %}/library{% else %}/{% endif %}" method="get" role="search">
+        <input
+          type="search"
+          name="q"
+          value="{{ q|default('') }}"
+          placeholder="Tìm clip, bài, biệt danh… (phím /)"
+          aria-label="Tìm kiếm trong Lụy AKB"
+          data-global-search
+        >
+      </form>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm" href="/posts/new">+ Viết bài</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-shell">
+    {% if flash %}
+      <div class="banner {% if flash_kind == 'ok' %}banner-ok{% elif flash_kind == 'error' %}banner-error{% else %}banner-warn{% endif %}" role="status">
+        <span>{{ flash }}</span>
+      </div>
+    {% endif %}
+
+    {% if last_scan_error %}
+      <div class="banner banner-error" role="alert">
+        <span><strong>Lưu ý kho nguồn:</strong> {{ last_scan_error }} (Danh mục lần quét trước vẫn đang được giữ nguyên.)</span>
+        <form action="/scan" method="post" data-scan-form>
+          <input type="hidden" name="next_url" value="{{ request.url.path }}">
+          <button type="submit" class="btn btn-sm">Thử quét lại</button>
+        </form>
+      </div>
+    {% endif %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span><strong>Lụy AKB</strong> · Blog cá nhân chạy cục bộ (127.0.0.1) · Kho nguồn chỉ đọc</span>
+      <span>
+        {% if last_scan %}
+          Lần quét gần nhất: {{ last_scan.total_media }} mục khả dụng
+          {% if last_scan.oversized_count %} · {{ last_scan.oversized_count }} tệp &gt; 1 GB ngoài V1{% endif %}
+        {% else %}
+          Chưa quét kho nguồn
+        {% endif %}
+      </span>
+    </div>
+  </footer>
+
+  <script src="/static/js/app.js" defer></script>
+</body>
+</html>

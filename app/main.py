@@ -1,0 +1,860 @@
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from PIL import Image, ImageOps
+
+from app.config import AppConfig, load_config
+from app.db import create_sqlite_backup, get_db, init_db
+from app.scanner import list_all_txt_files_in_source, scan_library
+from app.seed import seed_initial_posts
+from app.services import (
+    get_alias_groups,
+    get_collection_stats,
+    get_last_scan_info,
+    get_media_by_id,
+    get_post_by_id,
+    relink_missing_media,
+    save_post,
+    search_media,
+    search_posts,
+    set_manual_txt_link,
+    update_media_metadata,
+)
+from app.text_utils import format_size, parse_saved_blocks, split_tags
+
+APP_DIR = Path(__file__).resolve().parent
+TEMPLATES_DIR = APP_DIR / "templates"
+STATIC_DIR = APP_DIR / "static"
+
+
+def _format_date_vn(iso_str: str | None) -> str:
+    if not iso_str:
+        return ""
+    s = str(iso_str).strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        yyyy, mm, dd = s[:4], s[5:7], s[8:10]
+        return f"{dd}/{mm}/{yyyy}"
+    return s
+
+
+def _poster_path(config: AppConfig, media_id: int) -> Path:
+    return config.posters_dir / f"{media_id}.jpg"
+
+
+def _resolve_media_file(config: AppConfig, rel_path: str) -> Path:
+    source_root = config.source_dir.resolve()
+    candidate = (source_root / rel_path).resolve()
+    if not candidate.is_relative_to(source_root):
+        raise HTTPException(status_code=403, detail="Đường dẫn nằm ngoài thư mục nguồn.")
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Tệp nguồn tạm thời không tồn tại trên đĩa.")
+    return candidate
+
+
+def _ensure_image_poster(config: AppConfig, media_row: dict[str, Any]) -> Path | None:
+    poster = _poster_path(config, int(media_row["id"]))
+    if poster.is_file():
+        return poster
+    if media_row.get("media_type") != "image" or media_row.get("is_missing"):
+        return None
+    try:
+        src = _resolve_media_file(config, media_row["rel_path"])
+        with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            elif im.mode == "L":
+                im = im.convert("RGB")
+            im.thumbnail((720, 720), Image.Resampling.LANCZOS)
+            poster.parent.mkdir(parents=True, exist_ok=True)
+            im.save(poster, format="JPEG", quality=84, optimize=True)
+        return poster
+    except Exception:
+        return None
+
+
+def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> FastAPI:
+    cfg = config or load_config()
+    cfg.ensure_data_dirs()
+    init_db(cfg.db_path)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        cfg.ensure_data_dirs()
+        init_db(cfg.db_path)
+        if auto_init_scan:
+            with get_db(cfg.db_path) as conn:
+                media_cnt = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
+                post_cnt = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+            if media_cnt == 0 and cfg.source_dir.exists():
+                scan_library(cfg)
+                if post_cnt == 0:
+                    with get_db(cfg.db_path) as conn:
+                        seed_initial_posts(conn)
+        yield
+
+    app = FastAPI(title="Lụy AKB — Nhật ký cá nhân", lifespan=lifespan)
+    app.state.config = cfg
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+    templates.env.filters["fmt_size"] = format_size
+    templates.env.filters["fmt_date"] = _format_date_vn
+    templates.env.filters["parse_blocks"] = parse_saved_blocks
+    templates.env.filters["split_tags"] = split_tags
+
+    def has_poster_fn(media_row: dict[str, Any] | None) -> bool:
+        if not media_row:
+            return False
+        if media_row.get("media_type") == "image" and not media_row.get("is_missing"):
+            return True
+        return _poster_path(cfg, int(media_row["id"])).is_file()
+
+    templates.env.globals["has_poster"] = has_poster_fn
+
+    def _base_context(request: Request, active_nav: str, **extra: Any) -> dict[str, Any]:
+        with get_db(cfg.db_path) as conn:
+            last_scan, last_error = get_last_scan_info(conn)
+            counts = {
+                "published": conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'published'").fetchone()[0],
+                "drafts": conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'draft'").fetchone()[0],
+                "media": conn.execute("SELECT COUNT(*) FROM media WHERE is_missing = 0").fetchone()[0],
+                "missing": conn.execute("SELECT COUNT(*) FROM media WHERE is_missing = 1").fetchone()[0],
+                "saved_posts": conn.execute("SELECT COUNT(*) FROM posts WHERE is_favorite = 1").fetchone()[0],
+                "saved_media": conn.execute("SELECT COUNT(*) FROM media WHERE is_favorite = 1").fetchone()[0],
+            }
+        ctx = {
+            "request": request,
+            "active_nav": active_nav,
+            "config": cfg,
+            "last_scan": last_scan,
+            "last_scan_error": last_error,
+            "nav_counts": counts,
+            "flash": request.query_params.get("msg", ""),
+            "flash_kind": request.query_params.get("kind", "info"),
+        }
+        ctx.update(extra)
+        return ctx
+
+    # ------------------------------------------------------------------
+    # 1. NHẬT KÝ (HOME)
+    # ------------------------------------------------------------------
+    @app.get("/", response_class=HTMLResponse)
+    def home_page(
+        request: Request,
+        q: str = Query(default=""),
+        status: str = Query(default="published"),
+        collection: str = Query(default=""),
+        tag: str = Query(default=""),
+    ):
+        view_status = "draft" if status == "draft" else "published"
+        with get_db(cfg.db_path) as conn:
+            posts, matched_aliases = search_posts(
+                conn,
+                q=q,
+                status=view_status,
+                collection=collection,
+                tag=tag,
+            )
+            related_media: list[dict[str, Any]] = []
+            if q.strip():
+                related_media, m_aliases = search_media(conn, q=q)
+                for a in m_aliases:
+                    if a not in matched_aliases:
+                        matched_aliases.append(a)
+                related_media = related_media[:6]
+
+            col_rows = conn.execute(
+                """
+                SELECT collection_label, COUNT(*) AS cnt
+                FROM posts
+                WHERE status = 'published' AND collection_label != ''
+                GROUP BY collection_label
+                ORDER BY cnt DESC, collection_label ASC
+                """
+            ).fetchall()
+            post_collections = [dict(r) for r in col_rows]
+            recent_media = conn.execute(
+                "SELECT * FROM media WHERE is_missing = 0 ORDER BY mtime_ns DESC LIMIT 6"
+            ).fetchall()
+            recent_media_list = [dict(r) for r in recent_media]
+
+        pinned_post = None
+        feed_posts = posts
+        if view_status == "published" and not q.strip() and not collection and not tag:
+            for idx, p in enumerate(posts):
+                if p["is_pinned"]:
+                    pinned_post = p
+                    feed_posts = posts[:idx] + posts[idx + 1 :]
+                    break
+
+        return templates.TemplateResponse(
+            request,
+            "home.html",
+            _base_context(
+                request,
+                "home",
+                pinned_post=pinned_post,
+                posts=feed_posts,
+                view_status=view_status,
+                q=q,
+                collection=collection,
+                tag=tag,
+                matched_aliases=matched_aliases,
+                related_media=related_media,
+                post_collections=post_collections,
+                recent_media=recent_media_list,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 2. THƯ VIỆN (LIBRARY)
+    # ------------------------------------------------------------------
+    @app.get("/library", response_class=HTMLResponse)
+    def library_page(
+        request: Request,
+        q: str = Query(default=""),
+        group: str = Query(default=""),
+        media_type: str = Query(default=""),
+        only_new: int = Query(default=0),
+        only_txt: int = Query(default=0),
+        only_missing: int = Query(default=0),
+    ):
+        with get_db(cfg.db_path) as conn:
+            items, matched_aliases = search_media(
+                conn,
+                q=q,
+                group=group,
+                media_type=media_type,
+                only_new=bool(only_new),
+                only_with_txt=bool(only_txt),
+                only_missing=bool(only_missing),
+            )
+            groups = get_collection_stats(conn)
+            oversized = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM skipped_files WHERE reason = 'oversized' ORDER BY size_bytes DESC"
+                ).fetchall()
+            ]
+            scan_seq = int(
+                (conn.execute("SELECT value FROM app_settings WHERE key = 'scan_seq'").fetchone() or {"value": "1"})["value"]
+            )
+
+        return templates.TemplateResponse(
+            request,
+            "library.html",
+            _base_context(
+                request,
+                "library",
+                items=items,
+                groups=groups,
+                oversized=oversized,
+                q=q,
+                group=group,
+                media_type=media_type,
+                only_new=bool(only_new),
+                only_txt=bool(only_txt),
+                only_missing=bool(only_missing),
+                matched_aliases=matched_aliases,
+                scan_seq=scan_seq,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 3. CHI TIẾT MEDIA
+    # ------------------------------------------------------------------
+    @app.get("/media/{media_id}", response_class=HTMLResponse)
+    def media_detail_page(request: Request, media_id: int):
+        with get_db(cfg.db_path) as conn:
+            item = get_media_by_id(conn, media_id)
+            if not item:
+                raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+            available_targets = []
+            if item["is_missing"]:
+                available_targets = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT id, rel_path, display_title, media_type, size_bytes
+                        FROM media
+                        WHERE is_missing = 0 AND media_type = ?
+                        ORDER BY (CASE WHEN size_bytes = ? THEN 0 ELSE 1 END), mtime_ns DESC
+                        """,
+                        (item["media_type"], item["size_bytes"]),
+                    ).fetchall()
+                ]
+
+        all_txts = list_all_txt_files_in_source(cfg.source_dir, cfg.max_file_bytes)
+        same_dir_txts = [
+            t for t in all_txts if ("" if "/" not in t else t.rsplit("/", 1)[0]) == item["dir_rel"]
+        ]
+        other_txts = [t for t in all_txts if t not in same_dir_txts]
+
+        return templates.TemplateResponse(
+            request,
+            "media_detail.html",
+            _base_context(
+                request,
+                "library",
+                item=item,
+                same_dir_txts=same_dir_txts,
+                other_txts=other_txts,
+                available_targets=available_targets,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 4. CHI TIẾT BÀI VIẾT
+    # ------------------------------------------------------------------
+    @app.get("/posts/new", response_class=HTMLResponse)
+    def new_post_page(request: Request, media_id: int | None = Query(default=None)):
+        prefill_post: dict[str, Any] = {
+            "id": None,
+            "title": "",
+            "summary": "",
+            "body": "",
+            "saved_notes": "",
+            "saved_notes_label": "Ghi chú lưu từ tệp",
+            "source_credit": "",
+            "source_files": [],
+            "collection_label": "",
+            "tags_text": "",
+            "cover_media_id": None,
+            "status": "draft",
+            "is_pinned": 0,
+            "event_date": "",
+            "media_items": [],
+        }
+
+        with get_db(cfg.db_path) as conn:
+            if media_id is not None:
+                m = get_media_by_id(conn, media_id)
+                if m:
+                    prefill_post["title"] = m["display_title"]
+                    prefill_post["collection_label"] = m["collection_label"]
+                    prefill_post["tags_text"] = m["tags_text"]
+                    prefill_post["cover_media_id"] = m["id"]
+                    if m["user_note"]:
+                        prefill_post["body"] = m["user_note"]
+                    if m["txt_content"]:
+                        prefill_post["saved_notes"] = m["txt_content"]
+                        prefill_post["source_credit"] = "Ghi chú lưu từ tệp"
+                        if m["paired_txt_rel_path"]:
+                            prefill_post["source_files"] = [m["paired_txt_rel_path"]]
+                    elif m["source_caption"]:
+                        prefill_post["saved_notes"] = m["source_caption"]
+                        prefill_post["saved_notes_label"] = "Tiêu đề gốc từ tệp"
+                    prefill_post["media_items"] = [
+                        {
+                            **m,
+                            "caption": "",
+                            "source_txt_rel_path": m["paired_txt_rel_path"] or "",
+                        }
+                    ]
+
+            all_media = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, display_title, rel_path, collection_label, media_type, size_bytes, is_missing, paired_txt_rel_path FROM media ORDER BY is_missing ASC, mtime_ns DESC"
+                ).fetchall()
+            ]
+            image_media = [m for m in all_media if m["media_type"] == "image" and not m["is_missing"]]
+
+        return templates.TemplateResponse(
+            request,
+            "post_editor.html",
+            _base_context(
+                request,
+                "compose",
+                post=prefill_post,
+                all_media=all_media,
+                image_media=image_media,
+                is_edit=False,
+            ),
+        )
+
+    @app.get("/posts/{post_id}", response_class=HTMLResponse)
+    def post_detail_page(request: Request, post_id: int):
+        with get_db(cfg.db_path) as conn:
+            post = get_post_by_id(conn, post_id)
+            if not post:
+                raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+            # Related posts (same collection or recent)
+            related = [
+                enrich_post_light(dict(r))
+                for r in conn.execute(
+                    """
+                    SELECT id, title, summary, collection_label, status, published_at, event_date
+                    FROM posts
+                    WHERE status = 'published' AND id != ?
+                    ORDER BY (CASE WHEN collection_label = ? THEN 0 ELSE 1 END), COALESCE(published_at, updated_at) DESC
+                    LIMIT 4
+                    """,
+                    (post_id, post["collection_label"]),
+                ).fetchall()
+            ]
+
+        return templates.TemplateResponse(
+            request,
+            "post_detail.html",
+            _base_context(request, "home", post=post, related_posts=related),
+        )
+
+    def enrich_post_light(row: dict[str, Any]) -> dict[str, Any]:
+        return row
+
+    @app.get("/posts/{post_id}/edit", response_class=HTMLResponse)
+    def edit_post_page(request: Request, post_id: int):
+        with get_db(cfg.db_path) as conn:
+            post = get_post_by_id(conn, post_id)
+            if not post:
+                raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+            all_media = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, display_title, rel_path, collection_label, media_type, size_bytes, is_missing, paired_txt_rel_path FROM media ORDER BY is_missing ASC, mtime_ns DESC"
+                ).fetchall()
+            ]
+            image_media = [m for m in all_media if m["media_type"] == "image" and not m["is_missing"]]
+
+        return templates.TemplateResponse(
+            request,
+            "post_editor.html",
+            _base_context(
+                request,
+                "compose",
+                post=post,
+                all_media=all_media,
+                image_media=image_media,
+                is_edit=True,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 5. ĐÃ LƯU (SAVED / FAVORITES)
+    # ------------------------------------------------------------------
+    @app.get("/saved", response_class=HTMLResponse)
+    def saved_page(request: Request, tab: str = Query(default="all")):
+        with get_db(cfg.db_path) as conn:
+            fav_posts, _ = search_posts(conn, status=None, only_favorite=True)
+            fav_media, _ = search_media(conn, only_favorite=True)
+        return templates.TemplateResponse(
+            request,
+            "saved.html",
+            _base_context(
+                request,
+                "saved",
+                fav_posts=fav_posts,
+                fav_media=fav_media,
+                tab=tab,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 6. CÀI ĐẶT & SAO LƯU
+    # ------------------------------------------------------------------
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request):
+        with get_db(cfg.db_path) as conn:
+            oversized = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM skipped_files WHERE reason = 'oversized' ORDER BY size_bytes DESC"
+                ).fetchall()
+            ]
+            outside_v1 = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM skipped_files WHERE reason = 'outside_v1' ORDER BY rel_path ASC"
+                ).fetchall()
+            ]
+            collection_notes = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM collection_notes WHERE is_missing = 0 ORDER BY rel_path ASC"
+                ).fetchall()
+            ]
+            manual_links = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT l.media_id, l.txt_rel_path, l.created_at, m.display_title, m.rel_path AS media_rel_path
+                    FROM manual_txt_links l
+                    JOIN media m ON m.id = l.media_id
+                    ORDER BY l.created_at DESC
+                    """
+                ).fetchall()
+            ]
+            aliases = get_alias_groups(conn)
+            missing_media = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM media WHERE is_missing = 1 ORDER BY rel_path ASC"
+                ).fetchall()
+            ]
+
+        backups = []
+        if cfg.backups_dir.exists():
+            for p in sorted(cfg.backups_dir.glob("*.db"), key=lambda x: x.stat().st_mtime, reverse=True):
+                backups.append({"name": p.name, "path": str(p), "size_bytes": p.stat().st_size})
+
+        return templates.TemplateResponse(
+            request,
+            "settings.html",
+            _base_context(
+                request,
+                "settings",
+                oversized=oversized,
+                outside_v1=outside_v1,
+                collection_notes=collection_notes,
+                manual_links=manual_links,
+                aliases=aliases,
+                missing_media=missing_media,
+                backups=backups,
+                source_accessible=cfg.source_dir.exists() and cfg.source_dir.is_dir(),
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # ACTION ROUTES (SCAN, POSTS, MEDIA, BACKUP)
+    # ------------------------------------------------------------------
+    @app.post("/scan")
+    def trigger_scan(
+        request: Request,
+        next_url: str = Form(default="/library"),
+    ):
+        res = scan_library(cfg)
+        accept = request.headers.get("accept", "")
+        if "application/json" in accept:
+            return JSONResponse(res.to_dict(), status_code=200 if res.ok else 503)
+
+        safe_next = next_url if next_url.startswith("/") else "/library"
+        sep = "&" if "?" in safe_next else "?"
+        if res.ok:
+            msg = (
+                f"Đã quét xong ({res.duration_ms} ms): {res.total_media} mục khả dụng "
+                f"(+{res.new_count} mới, {res.updated_count} cập nhật, "
+                f"{res.missing_count} tạm thiếu, {res.oversized_count} vượt ngưỡng 1 GB)."
+            )
+            return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=ok", status_code=303)
+        msg = f"Quét thất bại (giữ nguyên danh mục cũ): {res.error}"
+        return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=error", status_code=303)
+
+    @app.post("/posts/save")
+    async def save_post_route(request: Request):
+        form = await request.form()
+        raw_post_id = str(form.get("post_id") or "").strip()
+        post_id = int(raw_post_id) if raw_post_id.isdigit() else None
+
+        title = str(form.get("title") or "")
+        summary = str(form.get("summary") or "")
+        body = str(form.get("body") or "")
+        saved_notes = str(form.get("saved_notes") or "")
+        saved_notes_label = str(form.get("saved_notes_label") or "Ghi chú lưu từ tệp")
+        source_credit = str(form.get("source_credit") or "")
+        collection_label = str(form.get("collection_label") or "")
+        tags_text = str(form.get("tags_text") or "")
+        event_date = str(form.get("event_date") or "")
+        action = str(form.get("action") or "draft")
+        status = "published" if action == "publish" else "draft"
+        is_pinned = str(form.get("is_pinned") or "") in ("1", "true", "on")
+
+        raw_cover = str(form.get("cover_media_id") or "").strip()
+        cover_media_id = int(raw_cover) if raw_cover.isdigit() else None
+
+        raw_source_files = str(form.get("source_files_text") or "").strip()
+        source_files = [ln.strip() for ln in raw_source_files.splitlines() if ln.strip()]
+
+        media_ids = form.getlist("media_id")
+        media_captions = form.getlist("media_caption")
+        media_sources = form.getlist("media_source_txt")
+
+        entries: list[dict[str, Any]] = []
+        for idx, raw_mid in enumerate(media_ids):
+            mid_str = str(raw_mid).strip()
+            if not mid_str.isdigit():
+                continue
+            cap = str(media_captions[idx]) if idx < len(media_captions) else ""
+            stxt = str(media_sources[idx]) if idx < len(media_sources) else ""
+            entries.append(
+                {
+                    "media_id": int(mid_str),
+                    "caption": cap,
+                    "source_txt_rel_path": stxt,
+                }
+            )
+
+        with get_db(cfg.db_path) as conn:
+            saved_id = save_post(
+                conn,
+                post_id=post_id,
+                title=title,
+                summary=summary,
+                body=body,
+                saved_notes=saved_notes,
+                saved_notes_label=saved_notes_label,
+                source_credit=source_credit,
+                source_files=source_files,
+                collection_label=collection_label,
+                tags_text=tags_text,
+                cover_media_id=cover_media_id,
+                status=status,
+                is_pinned=is_pinned,
+                event_date=event_date,
+                media_entries=entries,
+                user_edited=True,
+            )
+
+        msg = "Đã đưa bài lên Nhật ký." if status == "published" else "Đã lưu bản nháp."
+        return RedirectResponse(f"/posts/{saved_id}?msg={quote(msg)}&kind=ok", status_code=303)
+
+    @app.post("/posts/{post_id}/favorite")
+    def toggle_post_favorite(
+        request: Request,
+        post_id: int,
+        next_url: str = Form(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT is_favorite FROM posts WHERE id = ?", (post_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+            new_val = 0 if row["is_favorite"] else 1
+            conn.execute("UPDATE posts SET is_favorite = ? WHERE id = ?", (new_val, post_id))
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"id": post_id, "is_favorite": bool(new_val)})
+        target = next_url if next_url.startswith("/") else f"/posts/{post_id}"
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/posts/{post_id}/pin")
+    def toggle_post_pin(
+        request: Request,
+        post_id: int,
+        next_url: str = Form(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT is_pinned, status FROM posts WHERE id = ?", (post_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+            new_val = 0 if row["is_pinned"] else 1
+            if new_val == 1:
+                conn.execute("UPDATE posts SET is_pinned = 0 WHERE is_pinned = 1")
+                conn.execute("UPDATE posts SET is_pinned = 1, status = 'published' WHERE id = ?", (post_id,))
+            else:
+                conn.execute("UPDATE posts SET is_pinned = 0 WHERE id = ?", (post_id,))
+        target = next_url if next_url.startswith("/") else f"/posts/{post_id}"
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/posts/{post_id}/delete")
+    def delete_post_route(post_id: int):
+        with get_db(cfg.db_path) as conn:
+            conn.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+        return RedirectResponse(f"/?msg={quote('Đã xóa bài viết (tệp gốc trên Drive không bị ảnh hưởng).')}&kind=ok", status_code=303)
+
+    @app.post("/media/{media_id}/favorite")
+    def toggle_media_favorite(
+        request: Request,
+        media_id: int,
+        next_url: str = Form(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT is_favorite FROM media WHERE id = ?", (media_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+            new_val = 0 if row["is_favorite"] else 1
+            conn.execute("UPDATE media SET is_favorite = ? WHERE id = ?", (new_val, media_id))
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"id": media_id, "is_favorite": bool(new_val)})
+        target = next_url if next_url.startswith("/") else f"/media/{media_id}"
+        return RedirectResponse(target, status_code=303)
+
+    @app.post("/media/{media_id}/edit")
+    def edit_media_route(
+        media_id: int,
+        display_title: str = Form(default=""),
+        user_note: str = Form(default=""),
+        tags_text: str = Form(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            try:
+                update_media_metadata(conn, media_id, display_title, user_note, tags_text)
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return RedirectResponse(
+            f"/media/{media_id}?msg={quote('Đã lưu thông tin clip trong ứng dụng.')}&kind=ok",
+            status_code=303,
+        )
+
+    @app.post("/media/{media_id}/pair-txt")
+    def pair_txt_route(
+        media_id: int,
+        txt_rel_path: str = Form(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            try:
+                set_manual_txt_link(conn, cfg, media_id, txt_rel_path)
+            except ValueError as exc:
+                return RedirectResponse(
+                    f"/media/{media_id}?msg={quote(str(exc))}&kind=error",
+                    status_code=303,
+                )
+        msg = "Đã lưu liên kết TXT thủ công (sẽ được giữ qua các lần quét sau)." if txt_rel_path.strip() else "Đã gỡ liên kết TXT thủ công."
+        return RedirectResponse(f"/media/{media_id}?msg={quote(msg)}&kind=ok", status_code=303)
+
+    @app.post("/media/{media_id}/relink")
+    def relink_media_route(
+        media_id: int,
+        target_media_id: str = Form(default=""),
+        new_rel_path: str = Form(default=""),
+    ):
+        t_id = int(target_media_id) if target_media_id.strip().isdigit() else None
+        with get_db(cfg.db_path) as conn:
+            try:
+                relink_missing_media(
+                    conn,
+                    cfg,
+                    media_id,
+                    target_media_id=t_id,
+                    new_rel_path=new_rel_path,
+                )
+            except ValueError as exc:
+                return RedirectResponse(
+                    f"/media/{media_id}?msg={quote(str(exc))}&kind=error",
+                    status_code=303,
+                )
+        return RedirectResponse(
+            f"/media/{media_id}?msg={quote('Đã gắn lại tệp thành công và giữ nguyên mọi bài viết/ghi chú.')}&kind=ok",
+            status_code=303,
+        )
+
+    @app.post("/seed")
+    def seed_route(next_url: str = Form(default="/settings")):
+        with get_db(cfg.db_path) as conn:
+            stats = seed_initial_posts(conn)
+        safe_next = next_url if next_url.startswith("/") else "/settings"
+        sep = "&" if "?" in safe_next else "?"
+        msg = f"Đã nạp bài mẫu: +{stats['created']} bài mới, bỏ qua {stats['skipped']} bài đã có/đã sửa."
+        return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=ok", status_code=303)
+
+    @app.post("/backup")
+    def backup_route(request: Request, next_url: str = Form(default="/settings")):
+        dest = create_sqlite_backup(cfg.db_path, cfg.backups_dir, label="manual")
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"ok": True, "path": str(dest), "filename": dest.name})
+        safe_next = next_url if next_url.startswith("/") else "/settings"
+        sep = "&" if "?" in safe_next else "?"
+        msg = f"Đã tạo bản sao lưu nhất quán: {dest.name}"
+        return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=ok", status_code=303)
+
+    # ------------------------------------------------------------------
+    # MEDIA STREAMING, POSTERS & JSON HELPERS
+    # ------------------------------------------------------------------
+    @app.get("/media/{media_id}/file")
+    def serve_media_file(media_id: int):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute(
+                "SELECT rel_path, mime_type, filename FROM media WHERE id = ?", (media_id,)
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi media.")
+        file_path = _resolve_media_file(cfg, row["rel_path"])
+        return FileResponse(
+            path=file_path,
+            media_type=row["mime_type"],
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/media/{media_id}/poster")
+    def serve_media_poster(media_id: int):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+        item = dict(row)
+        poster = _poster_path(cfg, media_id)
+        if not poster.is_file() and item["media_type"] == "image":
+            poster = _ensure_image_poster(cfg, item)
+        if not poster or not poster.is_file():
+            raise HTTPException(status_code=404, detail="Chưa có ảnh xem trước.")
+        return FileResponse(
+            path=poster,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
+    @app.post("/api/media/{media_id}/poster")
+    async def upload_media_poster(media_id: int, file: UploadFile):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT id FROM media WHERE id = ?", (media_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+        raw = await file.read()
+        if len(raw) > 2 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Ảnh poster quá lớn.")
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((720, 720), Image.Resampling.LANCZOS)
+                dest = _poster_path(cfg, media_id)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                im.save(dest, format="JPEG", quality=82, optimize=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Ảnh không hợp lệ: {exc}") from exc
+        return JSONResponse({"ok": True, "poster_url": f"/media/{media_id}/poster"})
+
+    @app.post("/api/media/{media_id}/reveal")
+    def reveal_media_in_explorer(request: Request, media_id: int):
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise HTTPException(status_code=403, detail="Chỉ hỗ trợ trên máy cục bộ.")
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT rel_path FROM media WHERE id = ?", (media_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+        file_path = _resolve_media_file(cfg, row["rel_path"])
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(file_path)])
+        return JSONResponse({"ok": True, "path": str(file_path)})
+
+    @app.get("/api/media/search")
+    def api_media_search(q: str = Query(default=""), limit: int = Query(default=25, le=100)):
+        with get_db(cfg.db_path) as conn:
+            items, matched_aliases = search_media(conn, q=q)
+        compact = [
+            {
+                "id": m["id"],
+                "display_title": m["display_title"],
+                "filename": m["filename"],
+                "rel_path": m["rel_path"],
+                "collection_label": m["collection_label"],
+                "media_type": m["media_type"],
+                "size_fmt": format_size(m["size_bytes"]),
+                "is_missing": bool(m["is_missing"]),
+                "paired_txt_rel_path": m["paired_txt_rel_path"] or "",
+                "txt_preview": (m["txt_content"] or "")[:240],
+                "txt_content": m["txt_content"] or "",
+            }
+            for m in items[:limit]
+        ]
+        return JSONResponse({"items": compact, "matched_aliases": matched_aliases})
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "source_dir": str(cfg.source_dir), "db_path": str(cfg.db_path)}
+
+    return app
+
+
+app = create_app()

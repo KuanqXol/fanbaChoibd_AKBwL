@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from app.text_utils import DEFAULT_ALIASES, normalize_vn
+
+SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rel_path TEXT NOT NULL UNIQUE,
+    dir_rel TEXT NOT NULL DEFAULT '',
+    collection_group TEXT NOT NULL DEFAULT 'root',
+    collection_label TEXT NOT NULL DEFAULT 'Góc tổng hợp',
+    filename TEXT NOT NULL,
+    stem TEXT NOT NULL,
+    ext TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    display_title TEXT NOT NULL,
+    title_edited INTEGER NOT NULL DEFAULT 0,
+    source_caption TEXT NOT NULL DEFAULT '',
+    paired_txt_rel_path TEXT,
+    txt_match_mode TEXT NOT NULL DEFAULT 'none',
+    txt_candidates_json TEXT NOT NULL DEFAULT '[]',
+    txt_content TEXT NOT NULL DEFAULT '',
+    txt_mtime_ns INTEGER,
+    user_note TEXT NOT NULL DEFAULT '',
+    tags_text TEXT NOT NULL DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    is_missing INTEGER NOT NULL DEFAULT 0,
+    first_seen_scan INTEGER NOT NULL DEFAULT 1,
+    last_seen_scan INTEGER NOT NULL DEFAULT 1,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_dir_rel ON media(dir_rel);
+CREATE INDEX IF NOT EXISTS idx_media_group ON media(collection_group);
+CREATE INDEX IF NOT EXISTS idx_media_favorite ON media(is_favorite);
+CREATE INDEX IF NOT EXISTS idx_media_missing ON media(is_missing);
+
+CREATE TABLE IF NOT EXISTS manual_txt_links (
+    media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    txt_rel_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collection_notes (
+    rel_path TEXT PRIMARY KEY,
+    dir_rel TEXT NOT NULL,
+    collection_label TEXT NOT NULL,
+    content TEXT NOT NULL,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    is_missing INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS skipped_files (
+    rel_path TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    last_seen_scan INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    seed_key TEXT UNIQUE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    saved_notes TEXT NOT NULL DEFAULT '',
+    saved_notes_label TEXT NOT NULL DEFAULT 'Ghi chú lưu từ tệp',
+    source_credit TEXT NOT NULL DEFAULT '',
+    source_files_json TEXT NOT NULL DEFAULT '[]',
+    collection_label TEXT NOT NULL DEFAULT '',
+    tags_text TEXT NOT NULL DEFAULT '',
+    cover_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    event_date TEXT NOT NULL DEFAULT '',
+    published_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    user_edited INTEGER NOT NULL DEFAULT 0,
+    search_text TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_posts_status ON posts(status);
+CREATE INDEX IF NOT EXISTS idx_posts_pinned ON posts(is_pinned);
+CREATE INDEX IF NOT EXISTS idx_posts_favorite ON posts(is_favorite);
+
+CREATE TABLE IF NOT EXISTS post_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    caption TEXT NOT NULL DEFAULT '',
+    source_txt_rel_path TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_post_media_media ON post_media(media_id);
+
+CREATE TABLE IF NOT EXISTS aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    canonical_name TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    canonical_norm TEXT NOT NULL,
+    alias_norm TEXT NOT NULL,
+    source_note TEXT NOT NULL DEFAULT '',
+    UNIQUE(canonical_name, alias)
+);
+
+CREATE INDEX IF NOT EXISTS idx_aliases_norm ON aliases(alias_norm);
+CREATE INDEX IF NOT EXISTS idx_aliases_canonical_norm ON aliases(canonical_norm);
+"""
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def open_connection(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    return conn
+
+
+@contextmanager
+def get_db(db_path: Path) -> Iterator[sqlite3.Connection]:
+    conn = open_connection(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Path) -> None:
+    with get_db(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        seed_default_aliases(conn)
+
+
+def seed_default_aliases(conn: sqlite3.Connection) -> None:
+    for canonical, alias_list, source_note in DEFAULT_ALIASES:
+        canonical_norm = normalize_vn(canonical)
+        for alias in alias_list:
+            alias_norm = normalize_vn(alias)
+            if not alias_norm:
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO aliases (canonical_name, alias, canonical_norm, alias_norm, source_note)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (canonical, alias, canonical_norm, alias_norm, source_note),
+            )
+
+
+def create_sqlite_backup(db_path: Path, backup_dir: Path, label: str = "backup") -> Path:
+    """Create a consistent hot backup using the SQLite Online Backup API."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest_path = backup_dir / f"luy_akb_{label}_{stamp}.db"
+    src = open_connection(db_path)
+    dst = sqlite3.connect(str(dest_path))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    return dest_path

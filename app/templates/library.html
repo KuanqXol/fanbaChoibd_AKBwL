@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+{% block title %}Thư viện · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <div>
+      <h1 class="section-title" style="font-size:1.6rem;">Thư viện khoảnh khắc</h1>
+      <div class="field-hint">
+        Đang hiện <strong>{{ items | length }}</strong> mục
+        {% if last_scan %} · Quét lần #{{ last_scan.scan_seq }} ({{ last_scan.video_count }} video, {{ last_scan.image_count }} ảnh khả dụng){% endif %}
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <form action="/scan" method="post" data-scan-form>
+        <input type="hidden" name="next_url" value="/library">
+        <button type="submit" class="btn btn-navy">↻ Quét thư mục</button>
+      </form>
+      <a class="btn btn-primary" href="/posts/new">+ Soạn bài</a>
+    </div>
+  </div>
+
+  <div class="filter-panel">
+    <form class="filter-row" action="/library" method="get">
+      <input
+        class="filter-search"
+        type="search"
+        name="q"
+        value="{{ q }}"
+        placeholder="Tìm theo tên clip, biệt danh (anh Nam, Du Côn, Mayuyu…), không dấu (dai hoi)…"
+        aria-label="Tìm trong thư viện"
+      >
+      {% if group %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
+      <select class="select" name="media_type" style="width:auto;" aria-label="Loại media">
+        <option value="" {% if not media_type %}selected{% endif %}>Tất cả loại</option>
+        <option value="video" {% if media_type == 'video' %}selected{% endif %}>Chỉ Video (.mp4)</option>
+        <option value="image" {% if media_type == 'image' %}selected{% endif %}>Chỉ Ảnh</option>
+      </select>
+      <label class="badge" style="cursor:pointer;padding:0.38rem 0.7rem;">
+        <input type="checkbox" name="only_new" value="1" {% if only_new %}checked{% endif %}> Mục mới quét
+      </label>
+      <label class="badge" style="cursor:pointer;padding:0.38rem 0.7rem;">
+        <input type="checkbox" name="only_txt" value="1" {% if only_txt %}checked{% endif %}> Có ghi chú TXT
+      </label>
+      {% if nav_counts.missing > 0 or only_missing %}
+        <label class="badge badge-warn" style="cursor:pointer;padding:0.38rem 0.7rem;">
+          <input type="checkbox" name="only_missing" value="1" {% if only_missing %}checked{% endif %}> Tạm thiếu ({{ nav_counts.missing }})
+        </label>
+      {% endif %}
+      <button type="submit" class="btn btn-primary">Lọc</button>
+      {% if q or group or media_type or only_new or only_txt or only_missing %}
+        <a class="btn btn-ghost btn-sm" href="/library">Đặt lại</a>
+      {% endif %}
+    </form>
+
+    <div class="chip-bar" aria-label="Lọc theo nhóm thư mục">
+      <a class="chip {% if not group %}is-active{% endif %}" href="/library{% if q %}?q={{ q | urlencode }}{% endif %}">
+        Tất cả ({{ nav_counts.media }})
+      </a>
+      {% for g in groups %}
+        <a
+          class="chip {% if group == g.key %}is-active{% endif %}"
+          href="/library?group={{ g.key | urlencode }}{% if q %}&q={{ q | urlencode }}{% endif %}{% if media_type %}&media_type={{ media_type }}{% endif %}"
+        >
+          {{ g.label }} ({{ g.total }})
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if matched_aliases %}
+    <div class="banner banner-ok">
+      <span>Đã tự động mở rộng theo từ điển biệt danh: <strong>{{ matched_aliases | join(', ') }}</strong></span>
+    </div>
+  {% endif %}
+
+  {% if items %}
+    <div class="media-grid">
+      {% for item in items %}
+        <article class="media-card">
+          <a href="/media/{{ item.id }}">
+            <div class="poster-frame">
+              {% if has_poster(item) %}
+                <img src="/media/{{ item.id }}/poster" alt="{{ item.display_title }}" loading="lazy">
+              {% else %}
+                <div class="poster-placeholder {% if item.is_missing %}is-image-missing{% endif %}">
+                  <div class="poster-top">
+                    <span>{{ 'Ảnh' if item.media_type == 'image' else 'Video MP4' }}</span>
+                    <span>{{ item.size_bytes | fmt_size }}</span>
+                  </div>
+                  <div class="poster-title">{{ item.display_title }}</div>
+                  <div class="poster-bottom">
+                    <span>{{ item.collection_label }}</span>
+                    {% if item.paired_txt_rel_path %}
+                      <span>+ TXT</span>
+                    {% endif %}
+                  </div>
+                </div>
+              {% endif %}
+              {% if item.is_missing %}
+                <span class="play-chip" style="background:var(--err-ink);">Tạm thiếu tệp</span>
+              {% elif item.media_type == 'video' %}
+                <span class="play-chip">▶ {{ item.size_bytes | fmt_size }}</span>
+              {% else %}
+                <span class="play-chip">Ảnh</span>
+              {% endif %}
+            </div>
+          </a>
+
+          <div class="media-card-body">
+            <div class="media-card-meta">
+              <span class="badge">{{ item.collection_label }}</span>
+              {% if item.paired_txt_rel_path %}
+                <span class="badge badge-ok" title="{{ item.paired_txt_rel_path }}">
+                  {% if item.txt_match_mode == 'manual' %}TXT ghép tay{% else %}Có TXT{% endif %}
+                </span>
+              {% endif %}
+              {% if item.post_count > 0 %}
+                <span class="badge badge-accent">{{ item.post_count }} bài</span>
+              {% endif %}
+            </div>
+
+            <h2 class="media-card-title">
+              <a href="/media/{{ item.id }}">{{ item.display_title }}</a>
+            </h2>
+
+            <div class="media-card-actions">
+              <div class="header-actions">
+                <a class="btn btn-sm" href="/media/{{ item.id }}">Mở xem</a>
+                <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">Viết bài</a>
+              </div>
+              <form action="/media/{{ item.id }}/favorite" method="post">
+                <input type="hidden" name="next_url" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+                <button type="submit" class="btn btn-sm btn-fav {% if item.is_favorite %}is-active{% endif %}" title="Lưu yêu thích" aria-label="Lưu yêu thích">
+                  {% if item.is_favorite %}♥{% else %}♡{% endif %}
+                </button>
+              </form>
+            </div>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>Không có mục nào khớp bộ lọc hiện tại</h3>
+      <p>Thử xóa bớt bộ lọc, dùng từ khóa không dấu / biệt danh, hoặc bấm <strong>Quét thư mục</strong> nếu bạn vừa thả thêm clip mới vào Drive.</p>
+      <a class="btn" href="/library">Xem lại toàn bộ thư viện</a>
+    </div>
+  {% endif %}
+
+  {% if oversized %}
+    <details class="panel-card" style="margin-top:2rem;">
+      <summary style="cursor:pointer;font-weight:600;color:var(--ink-soft);">
+        {{ oversized | length }} tệp lớn vượt ngưỡng {{ config.max_file_bytes | fmt_size }} (nằm ngoài phạm vi phát V1 — chỉ ghi nhận tên/kích thước)
+      </summary>
+      <table class="data-table" style="margin-top:0.75rem;">
+        <thead>
+          <tr>
+            <th>Đường dẫn trong kho</th>
+            <th>Kích thước</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in oversized %}
+            <tr>
+              <td class="mono">{{ f.rel_path }}</td>
+              <td>{{ f.size_bytes | fmt_size }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+  {% endif %}
+{% endblock %}

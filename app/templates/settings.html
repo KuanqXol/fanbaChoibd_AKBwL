@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% block title %}Kho &amp; Sao lưu · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <h1 class="section-title" style="font-size:1.6rem;">Kho nguồn, Biệt danh &amp; Sao lưu</h1>
+    <div class="header-actions">
+      <form action="/scan" method="post" data-scan-form>
+        <input type="hidden" name="next_url" value="/settings">
+        <button type="submit" class="btn btn-navy">↻ Quét thư mục ngay</button>
+      </form>
+      <form action="/backup" method="post">
+        <input type="hidden" name="next_url" value="/settings">
+        <button type="submit" class="btn btn-primary">⬇ Tạo bản sao lưu SQLite</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="media-detail-grid">
+    <div>
+      <div class="panel-card">
+        <h2>Cấu hình hiện tại</h2>
+        <table class="data-table">
+          <tbody>
+            <tr>
+              <th>Thư mục kho nguồn (chỉ đọc)</th>
+              <td>
+                <span class="mono">{{ config.source_dir }}</span>
+                {% if source_accessible %}
+                  <span class="badge badge-ok" style="margin-left:0.4rem;">Đang truy cập được</span>
+                {% else %}
+                  <span class="badge badge-warn" style="margin-left:0.4rem;">Không truy cập được</span>
+                {% endif %}
+              </td>
+            </tr>
+            <tr>
+              <th>Cơ sở dữ liệu SQLite</th>
+              <td class="mono">{{ config.db_path }}</td>
+            </tr>
+            <tr>
+              <th>Thư mục cache poster</th>
+              <td class="mono">{{ config.posters_dir }}</td>
+            </tr>
+            <tr>
+              <th>Thư mục sao lưu</th>
+              <td class="mono">{{ config.backups_dir }}</td>
+            </tr>
+            <tr>
+              <th>Ngưỡng lọc file lớn</th>
+              <td>{{ config.max_file_bytes | fmt_size }} (đổi bằng biến môi trường <span class="mono">LUY_AKB_MAX_FILE_BYTES</span> hoặc <span class="mono">config.local.json</span>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {% if last_scan %}
+        <div class="panel-card">
+          <h2>Kết quả quét gần nhất (#{{ last_scan.scan_seq }})</h2>
+          <table class="data-table">
+            <tbody>
+              <tr><th>Tổng media khả dụng</th><td><strong>{{ last_scan.total_media }}</strong> ({{ last_scan.video_count }} video MP4, {{ last_scan.image_count }} ảnh)</td></tr>
+              <tr><th>Chi tiết lần quét</th><td>+{{ last_scan.new_count }} mới · {{ last_scan.updated_count }} cập nhật · {{ last_scan.unchanged_count }} giữ nguyên · {{ last_scan.missing_count }} tạm thiếu</td></tr>
+              <tr><th>Ghép TXT</th><td>{{ last_scan.txt_matched_count }} tệp TXT ghép với media · {{ last_scan.collection_notes_count }} ghi chú cấp thư mục (<span class="mono">1 - note.txt</span>)</td></tr>
+              <tr><th>Tệp bỏ qua</th><td>{{ last_scan.oversized_count }} tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} · {{ last_scan.outside_v1_count }} tệp ngoài phạm vi V1 (Excel/PDF/DOCX…)</td></tr>
+              <tr><th>Thời gian quét</th><td>{{ last_scan.duration_ms }} ms · {{ last_scan.finished_at }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+
+      {% if oversized %}
+        <div class="panel-card">
+          <h2>Tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} ({{ oversized | length }})</h2>
+          <p class="field-hint" style="margin:0 0 0.75rem;">
+            Các tệp này chỉ được ghi nhận tên và kích thước từ metadata hệ thống, không đọc nội dung và không đưa vào thư viện phát V1.
+          </p>
+          <table class="data-table">
+            <thead><tr><th>Đường dẫn</th><th>Kích thước</th></tr></thead>
+            <tbody>
+              {% for f in oversized %}
+                <tr>
+                  <td class="mono">{{ f.rel_path }}</td>
+                  <td>{{ f.size_bytes | fmt_size }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+
+      {% if missing_media %}
+        <div class="panel-card" style="border-color:var(--warn-ink);">
+          <h2>Media tạm thiếu tệp gốc ({{ missing_media | length }})</h2>
+          <ul class="side-list">
+            {% for m in missing_media %}
+              <li>
+                <a href="/media/{{ m.id }}">
+                  <span>{{ m.display_title }} (<span class="mono">{{ m.rel_path }}</span>)</span>
+                  <span class="badge badge-warn">Gắn lại →</span>
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      {% if collection_notes %}
+        <div class="panel-card">
+          <h2>Ghi chú cấp kho &amp; bộ sưu tập (1 - note.txt)</h2>
+          {% for n in collection_notes %}
+            <details style="margin-bottom:0.6rem;border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.65rem 0.85rem;background:var(--bg);">
+              <summary style="cursor:pointer;font-weight:600;">
+                {{ n.collection_label }} <span class="mono field-hint">({{ n.rel_path }})</span>
+              </summary>
+              <p class="saved-block-para" style="margin-top:0.75rem;margin-bottom:0;">{{ n.content }}</p>
+            </details>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+    <div>
+      <div class="panel-card">
+        <h2>Sao lưu &amp; Nạp bài mẫu</h2>
+        <p class="field-hint" style="margin:0 0 0.85rem;">
+          Sao lưu sử dụng <strong>SQLite Online Backup API</strong> nên luôn nhất quán kể cả khi web đang mở.
+        </p>
+        <div class="header-actions" style="margin-bottom:1rem;flex-wrap:wrap;">
+          <form action="/backup" method="post">
+            <input type="hidden" name="next_url" value="/settings">
+            <button type="submit" class="btn btn-primary btn-sm">Tạo bản sao lưu ngay</button>
+          </form>
+          <form action="/seed" method="post">
+            <input type="hidden" name="next_url" value="/settings">
+            <button type="submit" class="btn btn-sm">Nạp bài mẫu (giữ bài đã sửa)</button>
+          </form>
+        </div>
+
+        {% if backups %}
+          <table class="data-table">
+            <thead><tr><th>Tệp sao lưu</th><th>Dung lượng</th></tr></thead>
+            <tbody>
+              {% for b in backups[:8] %}
+                <tr>
+                  <td class="mono">{{ b.name }}</td>
+                  <td>{{ b.size_bytes | fmt_size }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="field-hint" style="margin:0;">Chưa có bản sao lưu thủ công nào.</p>
+        {% endif %}
+      </div>
+
+      <div class="panel-card">
+        <h2>Liên kết TXT ghép thủ công ({{ manual_links | length }})</h2>
+        {% if manual_links %}
+          <table class="data-table">
+            <thead><tr><th>Media</th><th>Tệp TXT</th></tr></thead>
+            <tbody>
+              {% for lk in manual_links %}
+                <tr>
+                  <td><a href="/media/{{ lk.media_id }}">{{ lk.display_title }}</a></td>
+                  <td class="mono">{{ lk.txt_rel_path }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="field-hint" style="margin:0;">Chưa có liên kết ghép tay nào.</p>
+        {% endif %}
+      </div>
+
+      <div class="panel-card">
+        <h2>Từ điển biệt danh tìm kiếm ({{ aliases | length }} nhóm)</h2>
+        <p class="field-hint" style="margin:0 0 0.75rem;">
+          Tìm một tên bất kỳ trong cùng hàng sẽ tự động tìm thấy tất cả các tên/biệt danh tương ứng (hỗ trợ cả không dấu và <span class="mono">đ → d</span>).
+        </p>
+        <table class="data-table">
+          <thead><tr><th>Tên chính</th><th>Biệt danh</th></tr></thead>
+          <tbody>
+            {% for g in aliases %}
+              <tr>
+                <td><strong>{{ g.canonical_name }}</strong></td>
+                <td>{{ g.aliases | join(', ') }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+{% endblock %}

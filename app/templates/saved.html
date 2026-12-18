@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Đã lưu · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <div>
+      <h1 class="section-title" style="font-size:1.6rem;">Đã lưu yêu thích</h1>
+      <div class="field-hint">{{ fav_posts | length }} bài viết · {{ fav_media | length }} clip/ảnh</div>
+    </div>
+    <div class="tab-strip">
+      <a class="tab-item {% if tab == 'all' %}is-active{% endif %}" href="/saved">Tất cả</a>
+      <a class="tab-item {% if tab == 'posts' %}is-active{% endif %}" href="/saved?tab=posts">Bài viết ({{ fav_posts | length }})</a>
+      <a class="tab-item {% if tab == 'media' %}is-active{% endif %}" href="/saved?tab=media">Clip &amp; ảnh ({{ fav_media | length }})</a>
+    </div>
+  </div>
+
+  {% if not fav_posts and not fav_media %}
+    <div class="empty-state">
+      <h3>Chưa có mục yêu thích nào được lưu</h3>
+      <p>Khi đọc một bài viết hoặc xem một clip hợp tâm trạng, bấm biểu tượng <strong>♡ Lưu</strong> để giữ lại ở góc này.</p>
+      <div class="header-actions" style="justify-content:center;">
+        <a class="btn btn-primary" href="/library">Quay về Thư viện</a>
+        <a class="btn" href="/">Xem Nhật ký</a>
+      </div>
+    </div>
+  {% else %}
+    {% if tab in ('all', 'posts') %}
+      <section style="margin-bottom:2.25rem;">
+        <h2 class="section-title" style="font-size:1.25rem;margin-bottom:0.9rem;">Bài viết đã lưu</h2>
+        {% if fav_posts %}
+          <div class="post-list">
+            {% for post in fav_posts %}
+              <article class="post-card is-text-only">
+                <div>
+                  <div class="media-card-meta">
+                    {% if post.status == 'draft' %}<span class="badge badge-warn">Nháp</span>{% endif %}
+                    {% if post.collection_label %}<span class="badge">{{ post.collection_label }}</span>{% endif %}
+                    <span>{{ post.media_items | length }} media</span>
+                  </div>
+                  <h3 class="post-card-title"><a href="/posts/{{ post.id }}">{{ post.title }}</a></h3>
+                  {% if post.summary %}<p class="post-card-excerpt">{{ post.summary }}</p>{% endif %}
+                  <div class="post-card-foot">
+                    <span>{% if post.published_at %}Đăng {{ post.published_at | fmt_date }}{% else %}Cập nhật {{ post.updated_at | fmt_date }}{% endif %}</span>
+                    <div class="header-actions">
+                      <form action="/posts/{{ post.id }}/favorite" method="post">
+                        <input type="hidden" name="next_url" value="/saved?tab={{ tab }}">
+                        <button type="submit" class="btn btn-sm btn-fav is-active">♥ Bỏ lưu</button>
+                      </form>
+                      <a class="btn btn-sm btn-primary" href="/posts/{{ post.id }}">Mở đọc</a>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="empty-state" style="padding:1.5rem;">
+            <p style="margin-bottom:0.75rem;">Chưa có bài viết yêu thích nào.</p>
+            <a class="btn btn-sm" href="/">Khám phá Nhật ký</a>
+          </div>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    {% if tab in ('all', 'media') %}
+      <section>
+        <h2 class="section-title" style="font-size:1.25rem;margin-bottom:0.9rem;">Clip &amp; ảnh đã lưu</h2>
+        {% if fav_media %}
+          <div class="media-grid">
+            {% for item in fav_media %}
+              <article class="media-card">
+                <a href="/media/{{ item.id }}">
+                  <div class="poster-frame">
+                    {% if has_poster(item) %}
+                      <img src="/media/{{ item.id }}/poster" alt="{{ item.display_title }}" loading="lazy">
+                    {% else %}
+                      <div class="poster-placeholder {% if item.is_missing %}is-image-missing{% endif %}">
+                        <div class="poster-top">
+                          <span>{{ 'Ảnh' if item.media_type == 'image' else 'Video MP4' }}</span>
+                          <span>{{ item.size_bytes | fmt_size }}</span>
+                        </div>
+                        <div class="poster-title">{{ item.display_title }}</div>
+                        <div class="poster-bottom"><span>{{ item.collection_label }}</span></div>
+                      </div>
+                    {% endif %}
+                  </div>
+                </a>
+                <div class="media-card-body">
+                  <div class="media-card-meta">
+                    <span class="badge">{{ item.collection_label }}</span>
+                    {% if item.is_missing %}<span class="badge badge-warn">Tạm thiếu</span>{% endif %}
+                  </div>
+                  <h3 class="media-card-title"><a href="/media/{{ item.id }}">{{ item.display_title }}</a></h3>
+                  <div class="media-card-actions">
+                    <a class="btn btn-sm" href="/media/{{ item.id }}">Xem</a>
+                    <form action="/media/{{ item.id }}/favorite" method="post">
+                      <input type="hidden" name="next_url" value="/saved?tab={{ tab }}">
+                      <button type="submit" class="btn btn-sm btn-fav is-active">♥ Bỏ lưu</button>
+                    </form>
+                  </div>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="empty-state" style="padding:1.5rem;">
+            <p style="margin-bottom:0.75rem;">Chưa có clip hoặc ảnh yêu thích nào.</p>
+            <a class="btn btn-sm" href="/library">Quay về Thư viện</a>
+          </div>
+        {% endif %}
+      </section>
+    {% endif %}
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}{% if is_edit %}Sửa bài · {{ post.title }}{% else %}Soạn bài mới{% endif %} · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="article-wrap">
+    <div class="section-bar">
+      <div>
+        <h1 class="section-title" style="font-size:1.55rem;">
+          {% if is_edit %}Chỉnh sửa bài viết{% else %}Soạn bài nhật ký mới{% endif %}
+        </h1>
+        <div class="field-hint">
+          Nội dung biên tập được lưu trong SQLite riêng của ứng dụng; các tệp gốc trên Drive luôn được giữ nguyên.
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-sm" data-toggle-preview>Xem trước bài</button>
+        {% if is_edit %}
+          <a class="btn btn-sm" href="/posts/{{ post.id }}">Hủy</a>
+        {% else %}
+          <a class="btn btn-sm" href="/">Quay lại</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="preview-box hidden" data-preview-box style="margin-bottom:1.25rem;"></div>
+
+    <form class="form-stack" action="/posts/save" method="post" data-post-editor>
+      {% if is_edit and post.id %}
+        <input type="hidden" name="post_id" value="{{ post.id }}">
+      {% endif %}
+
+      <div class="panel-card form-stack">
+        <div class="field">
+          <label for="title">Tiêu đề bài viết *</label>
+          <input id="title" class="input" type="text" name="title" value="{{ post.title }}" placeholder="Ví dụ: Mayuyu và Ditto, hoặc một khoảnh khắc muốn giữ lại…" required>
+        </div>
+
+        <div class="field">
+          <label for="summary">Tóm tắt ngắn hiển thị ở trang Nhật ký (tùy chọn)</label>
+          <input id="summary" class="input" type="text" name="summary" value="{{ post.summary }}" placeholder="Một câu ngắn gọn gợi nhớ về bài viết này">
+        </div>
+
+        <div class="field">
+          <label for="body">Ghi chú / lời viết của bạn</label>
+          <textarea id="body" class="textarea" name="body" rows="5" placeholder="Viết vài dòng cảm nghĩ của riêng bạn… (có thể bỏ trống nếu chỉ muốn lưu clip + bình luận đã sưu tầm)">{{ post.body }}</textarea>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="saved_notes_label">Nhãn phần bình luận / ghi chú lưu</label>
+            <input id="saved_notes_label" class="input" type="text" name="saved_notes_label" value="{{ post.saved_notes_label or 'Ghi chú lưu từ tệp' }}">
+            <span class="field-hint">Giữ mặc định “Ghi chú lưu từ tệp” nếu chưa xác định rõ tác giả.</span>
+          </div>
+          <div class="field">
+            <label for="source_credit">Nguồn lưu (tùy chọn)</label>
+            <input id="source_credit" class="input" type="text" name="source_credit" value="{{ post.source_credit }}" placeholder="VD: Choibd, AKB48 Moments, Ghi chú lưu từ tệp">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="saved_notes">Bình luận / văn bản lưu kèm bài (giữ nguyên cấu trúc *, ->, ---)</label>
+          <textarea id="saved_notes" class="textarea textarea-tall" name="saved_notes" placeholder="Nội dung từ tệp TXT sẽ được điền sẵn ở đây khi tạo bài từ clip…">{{ post.saved_notes }}</textarea>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="collection_label">Nhóm nội dung</label>
+            <input id="collection_label" class="input" type="text" name="collection_label" value="{{ post.collection_label }}" placeholder="VD: Góc tổng hợp, Mayuki · Sinh nhật, AKBINGO!">
+          </div>
+          <div class="field">
+            <label for="tags_text">Thẻ / Thành viên (cách nhau dấu phẩy)</label>
+            <input id="tags_text" class="input" type="text" name="tags_text" value="{{ post.tags_text }}" placeholder="VD: Mayuyu, Takamina, Du Côn, 20th Anni">
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="event_date">Ngày sự kiện (tùy chọn, tách riêng ngày đăng)</label>
+            <input id="event_date" class="input" type="text" name="event_date" value="{{ post.event_date }}" placeholder="VD: 2012-03-25 hoặc 2026-03-26">
+            <span class="field-hint">Có thể nhập YYYY-MM-DD hoặc để trống nếu chưa nhớ rõ.</span>
+          </div>
+          <div class="field">
+            <label for="cover_media_id">Ảnh bìa đại diện (tùy chọn)</label>
+            <select id="cover_media_id" class="select" name="cover_media_id">
+              <option value="">— Tự chọn từ media đầu tiên trong bài —</option>
+              {% for img in image_media %}
+                <option value="{{ img.id }}" {% if post.cover_media_id == img.id %}selected{% endif %}>
+                  [Ảnh] {{ img.display_title }} ({{ img.collection_label }})
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="source_files_text">Đường dẫn tệp TXT nguồn tham chiếu (mỗi dòng 1 tệp)</label>
+          <textarea id="source_files_text" class="textarea mono" name="source_files_text" rows="2" style="min-height:64px;">{{ post.source_files | join('\n') }}</textarea>
+        </div>
+
+        <label style="display:inline-flex;align-items:center;gap:0.5rem;font-size:0.9rem;cursor:pointer;">
+          <input type="checkbox" name="is_pinned" value="1" {% if post.is_pinned %}checked{% endif %}>
+          Ghim làm bài nổi bật đầu trang Nhật ký (khi xuất bản)
+        </label>
+      </div>
+
+      <div class="panel-card form-stack">
+        <div>
+          <h2 style="margin:0 0 0.25rem;">Clip &amp; Ảnh đính kèm theo thứ tự</h2>
+          <p class="field-hint" style="margin:0;">
+            Một bài có thể gồm nhiều clip/ảnh (như cụm Sinh nhật Mayuyu). Dùng nút ↑ ↓ để đổi thứ tự phát.
+          </p>
+        </div>
+
+        <div class="attached-media-list" data-attached-list>
+          {% for m in post.media_items %}
+            <div class="attached-row">
+              <input type="hidden" name="media_id" value="{{ m.id }}">
+              <input type="hidden" name="media_source_txt" value="{{ m.source_txt_rel_path or m.paired_txt_rel_path or '' }}">
+              <div class="attached-row-head">
+                <div>
+                  <strong data-row-num>#{{ loop.index }}</strong>
+                  <span class="badge">{{ 'Ảnh' if m.media_type == 'image' else 'Video' }}</span>
+                  <strong>{{ m.display_title }}</strong>
+                  <span class="field-hint">({{ m.collection_label }})</span>
+                </div>
+                <div class="header-actions">
+                  <button type="button" class="btn btn-sm" data-move-up aria-label="Đưa lên">↑</button>
+                  <button type="button" class="btn btn-sm" data-move-down aria-label="Đưa xuống">↓</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-remove-row>Gỡ</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Chú thích / ghi chú đi kèm mục này trong bài (tùy chọn)</label>
+                <textarea class="textarea" name="media_caption" rows="2" placeholder="Nhập chú thích riêng cho mục này…">{{ m.caption or '' }}</textarea>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+
+        <div class="field" style="padding-top:0.6rem;border-top:1px dashed var(--border-strong);">
+          <label for="picker_search">Tìm và thêm clip / ảnh từ Thư viện</label>
+          <input id="picker_search" class="input" type="search" data-picker-search placeholder="Gõ tên clip, biệt danh (Mayuyu, anh Nam, Du Côn…) hoặc không dấu…">
+          <div class="picker-results" data-picker-results></div>
+        </div>
+      </div>
+
+      <div class="panel-card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+        <div class="header-actions">
+          <button type="submit" name="action" value="publish" class="btn btn-primary">★ Đưa lên nhật ký</button>
+          <button type="submit" name="action" value="draft" class="btn">Lưu bản nháp</button>
+        </div>
+
+        {% if is_edit and post.id %}
+          <span class="field-hint">Trạng thái hiện tại: <strong>{{ 'Đã đăng' if post.status == 'published' else 'Nháp' }}</strong></span>
+        {% endif %}
+      </div>
+    </form>
+
+    {% if is_edit and post.id %}
+      <form action="/posts/{{ post.id }}/delete" method="post" onsubmit="return confirm('Xóa bài viết này khỏi nhật ký? (Các tệp gốc trên Drive không bị ảnh hưởng)');" style="margin-top:0.5rem;">
+        <button type="submit" class="btn btn-sm btn-danger">Xóa bài viết này</button>
+      </form>
+    {% endif %}
+  </div>
+{% endblock %}

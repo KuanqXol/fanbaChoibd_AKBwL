@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% block title %}{{ post.title }} · Lụy AKB{% endblock %}
+
+{% block content %}
+  <article class="article-wrap">
+    <div style="margin-bottom:1.1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+      <a class="btn btn-sm" href="{% if post.status == 'draft' %}/?status=draft{% else %}/{% endif %}">← Quay lại Nhật ký</a>
+      <div class="article-toolbar">
+        <form action="/posts/{{ post.id }}/favorite" method="post">
+          <button type="submit" class="btn btn-sm btn-fav {% if post.is_favorite %}is-active{% endif %}">
+            {% if post.is_favorite %}♥ Đã lưu{% else %}♡ Lưu yêu thích{% endif %}
+          </button>
+        </form>
+        <form action="/posts/{{ post.id }}/pin" method="post">
+          <button type="submit" class="btn btn-sm {% if post.is_pinned %}btn-navy{% endif %}">
+            {% if post.is_pinned %}★ Đang ghim{% else %}☆ Ghim lên đầu{% endif %}
+          </button>
+        </form>
+        <a class="btn btn-sm btn-primary" href="/posts/{{ post.id }}/edit">✎ Sửa bài</a>
+      </div>
+    </div>
+
+    <header class="article-header">
+      <div class="media-card-meta">
+        {% if post.status == 'draft' %}
+          <span class="badge badge-warn">Bản nháp</span>
+        {% endif %}
+        {% if post.is_pinned %}
+          <span class="badge badge-accent">★ Bài ghim</span>
+        {% endif %}
+        {% if post.collection_label %}
+          <a class="badge" href="/?collection={{ post.collection_label | urlencode }}">{{ post.collection_label }}</a>
+        {% endif %}
+      </div>
+
+      <h1 class="article-title">{{ post.title }}</h1>
+
+      <div class="article-meta">
+        {% if post.event_date %}
+          <span><strong>Ngày sự kiện:</strong> {{ post.event_date | fmt_date }}</span>
+        {% endif %}
+        {% if post.published_at %}
+          <span><strong>Đăng nhật ký:</strong> {{ post.published_at | fmt_date }}</span>
+        {% else %}
+          <span><strong>Cập nhật nháp:</strong> {{ post.updated_at | fmt_date }}</span>
+        {% endif %}
+        {% if post.source_credit %}
+          <span><strong>Nguồn:</strong> {{ post.source_credit }}</span>
+        {% endif %}
+      </div>
+
+      {% if post.tags %}
+        <div class="tag-list">
+          {% for t in post.tags %}
+            <a class="tag-pill" href="/?tag={{ t | urlencode }}">#{{ t }}</a>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </header>
+
+    {% if post.has_missing_media %}
+      <div class="banner banner-warn" role="alert">
+        <span>Một hoặc nhiều tệp nguồn trong bài này hiện đang tạm thiếu trên đĩa. Nội dung bạn đã viết vẫn còn nguyên — hãy mở từng mục bên dưới để gắn lại tệp.</span>
+      </div>
+    {% endif %}
+
+    {% if post.media_items %}
+      <section class="media-stage" data-media-stage aria-label="Bộ sưu tập media của bài viết">
+        <div class="stage-header">
+          <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+            <strong>Media trong bài</strong>
+            {% if post.media_items | length > 1 %}
+              <span class="badge badge-accent" data-stage-counter>1 / {{ post.media_items | length }}</span>
+            {% endif %}
+          </div>
+          {% if post.media_items | length > 1 %}
+            <div class="header-actions">
+              <button type="button" class="btn btn-sm" data-stage-prev>← Trước</button>
+              <button type="button" class="btn btn-sm" data-stage-next>Tiếp →</button>
+            </div>
+          {% endif %}
+        </div>
+
+        {% for item in post.media_items %}
+          <div data-stage-panel class="{% if not loop.first %}hidden{% endif %}">
+            <div class="stage-player-box">
+              {% if item.is_missing %}
+                <div class="codec-fallback">
+                  <strong>Tệp tạm thiếu: {{ item.display_title }}</strong>
+                  <p>Đường dẫn trước đây: <span class="mono">{{ item.rel_path }}</span></p>
+                  <a class="btn btn-sm btn-primary" href="/media/{{ item.id }}">Mở trang gắn lại tệp →</a>
+                </div>
+              {% elif item.media_type == 'video' %}
+                <video
+                  controls
+                  preload="metadata"
+                  {% if loop.first %}src="/media/{{ item.id }}/file"{% else %}data-src="/media/{{ item.id }}/file"{% endif %}
+                  data-player="1"
+                  data-media-id="{{ item.id }}"
+                  data-needs-poster="{{ '0' if has_poster(item) else '1' }}"
+                ></video>
+              {% else %}
+                <img src="/media/{{ item.id }}/file" alt="{{ item.display_title }}">
+              {% endif %}
+            </div>
+
+            {% if item.media_type == 'video' and not item.is_missing %}
+              <div class="codec-fallback hidden" data-codec-fallback="{{ item.id }}" style="margin-top:0.75rem;">
+                <strong>Trình duyệt gặp lỗi giải mã với clip này</strong>
+                <p>Tệp gốc: <span class="mono">{{ item.rel_path }}</span></p>
+                <button type="button" class="btn btn-sm btn-primary" data-reveal-media="{{ item.id }}">Mở thư mục chứa tệp (VLC/PotPlayer)</button>
+              </div>
+            {% endif %}
+
+            <div style="margin-top:0.75rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+              <div class="field-hint">
+                <strong>{{ loop.index }}. {{ item.display_title }}</strong>
+                · {{ item.size_bytes | fmt_size }}
+                · <a href="/media/{{ item.id }}">Xem chi tiết trong Thư viện</a>
+              </div>
+              {% if not item.is_missing %}
+                <button type="button" class="btn btn-sm btn-ghost" data-reveal-media="{{ item.id }}">Mở tệp gốc</button>
+              {% endif %}
+            </div>
+
+            {% if item.caption %}
+              <div class="stage-caption-box">
+                <div class="saved-notes-head" style="margin-bottom:0.65rem;padding-bottom:0.45rem;">
+                  <span class="saved-notes-label">Ghi chú kèm mục #{{ loop.index }}</span>
+                  {% if item.source_txt_rel_path %}
+                    <span class="mono" style="color:var(--ink-muted);">{{ item.source_txt_rel_path }}</span>
+                  {% endif %}
+                </div>
+                {% for block in item.caption | parse_blocks %}
+                  {% if block.kind == 'divider' %}
+                    <hr class="saved-block-divider">
+                  {% elif block.kind == 'marker' %}
+                    <div class="saved-block-marker">✦</div>
+                  {% elif block.kind == 'reply' %}
+                    <p class="saved-block-reply">{{ block.text }}</p>
+                  {% else %}
+                    <p class="saved-block-para">{{ block.text }}</p>
+                  {% endif %}
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+        {% endfor %}
+
+        {% if post.media_items | length > 1 %}
+          <div class="media-strip" role="tablist" aria-label="Chọn clip hoặc ảnh trong bài">
+            {% for item in post.media_items %}
+              <button
+                type="button"
+                class="strip-item {% if loop.first %}is-active{% endif %}"
+                data-stage-tab
+                role="tab"
+                aria-selected="{{ 'true' if loop.first else 'false' }}"
+              >
+                <span class="strip-order">#{{ loop.index }} · {{ 'Ảnh' if item.media_type == 'image' else 'Clip' }}</span>
+                <span class="strip-title">{{ item.display_title }}</span>
+              </button>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    <div class="reading-column">
+      {% if post.body %}
+        <section class="prose" aria-label="Nội dung bài viết">
+          {% for para in post.body.split('\n\n') %}
+            {% if para.strip() %}
+              <p>{{ para.strip() }}</p>
+            {% endif %}
+          {% endfor %}
+        </section>
+      {% endif %}
+
+      {% if post.saved_notes %}
+        <section class="saved-notes-card" aria-label="{{ post.saved_notes_label }}">
+          <div class="saved-notes-head">
+            <span class="saved-notes-label">{{ post.saved_notes_label or 'Ghi chú lưu từ tệp' }}</span>
+            {% if post.source_files %}
+              <span class="mono" style="color:var(--ink-muted);">{{ post.source_files | join(' · ') }}</span>
+            {% endif %}
+          </div>
+          {% for block in post.saved_notes | parse_blocks %}
+            {% if block.kind == 'divider' %}
+              <hr class="saved-block-divider">
+            {% elif block.kind == 'marker' %}
+              <div class="saved-block-marker">✦</div>
+            {% elif block.kind == 'reply' %}
+              <p class="saved-block-reply">{{ block.text }}</p>
+            {% else %}
+              <p class="saved-block-para">{{ block.text }}</p>
+            {% endif %}
+          {% endfor %}
+        </section>
+      {% endif %}
+
+      {% if post.source_files and not post.saved_notes %}
+        <div class="field-hint" style="margin-top:1.25rem;">
+          Tệp nguồn tham chiếu: <span class="mono">{{ post.source_files | join(', ') }}</span>
+        </div>
+      {% endif %}
+
+      {% if related_posts %}
+        <section style="margin-top:2.75rem;padding-top:1.5rem;border-top:1px solid var(--border);">
+          <h2 class="section-title" style="font-size:1.15rem;margin-bottom:0.9rem;">Đọc tiếp trong Nhật ký</h2>
+          <div class="media-grid" style="grid-template-columns:repeat(auto-fill, minmax(220px, 1fr));">
+            {% for rp in related_posts %}
+              <div class="side-card">
+                {% if rp.collection_label %}
+                  <span class="badge" style="margin-bottom:0.4rem;">{{ rp.collection_label }}</span>
+                {% endif %}
+                <h3 style="font-family:var(--font-serif);font-size:1rem;margin:0.2rem 0 0.4rem;">
+                  <a href="/posts/{{ rp.id }}" style="color:var(--ink);">{{ rp.title }}</a>
+                </h3>
+                {% if rp.summary %}
+                  <p class="field-hint" style="margin:0;">{{ rp.summary[:95] }}{% if rp.summary|length > 95 %}…{% endif %}</p>
+                {% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+    </div>
+  </article>
+{% endblock %}

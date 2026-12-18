@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}{{ item.display_title }} · Thư viện{% endblock %}
+
+{% block content %}
+  <div style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+    <a class="btn btn-sm" href="/library">← Quay lại Thư viện</a>
+    <div class="header-actions">
+      <form action="/media/{{ item.id }}/favorite" method="post">
+        <button type="submit" class="btn btn-sm btn-fav {% if item.is_favorite %}is-active{% endif %}">
+          {% if item.is_favorite %}♥ Đã lưu yêu thích{% else %}♡ Lưu yêu thích{% endif %}
+        </button>
+      </form>
+      <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">✎ Tạo bài từ mục này</a>
+    </div>
+  </div>
+
+  {% if item.is_missing %}
+    <div class="banner banner-error" role="alert">
+      <div>
+        <strong>Tệp nguồn tạm thời không còn ở đường dẫn cũ:</strong>
+        <span class="mono">{{ item.rel_path }}</span><br>
+        Bài viết, ghi chú và trạng thái yêu thích của bạn vẫn được giữ nguyên. Nếu bạn vừa đổi tên hoặc chuyển thư mục tệp, hãy gắn lại bên dưới.
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="media-detail-grid">
+    <div>
+      <div class="media-stage" style="margin-bottom:1.25rem;">
+        <div class="stage-header">
+          <div>
+            <span class="badge">{{ item.collection_label }}</span>
+            <span class="badge">{{ item.ext | upper }} · {{ item.size_bytes | fmt_size }}</span>
+          </div>
+          <div class="header-actions">
+            {% if item.media_type == 'video' and not item.is_missing %}
+              <button type="button" class="btn btn-sm" data-capture-poster="{{ item.id }}">Đặt khung hình làm ảnh bìa</button>
+            {% endif %}
+            {% if not item.is_missing %}
+              <button type="button" class="btn btn-sm" data-reveal-media="{{ item.id }}">Mở thư mục chứa tệp</button>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="stage-player-box">
+          {% if item.is_missing %}
+            <div class="codec-fallback">
+              <strong>Không thể phát vì tệp nguồn đang tạm thiếu</strong>
+              <p>Đường dẫn trước đây: <span class="mono">{{ item.rel_path }}</span></p>
+            </div>
+          {% elif item.media_type == 'video' %}
+            <video
+              controls
+              preload="metadata"
+              src="/media/{{ item.id }}/file"
+              data-player="1"
+              data-media-id="{{ item.id }}"
+              data-needs-poster="{{ '0' if has_poster(item) else '1' }}"
+            ></video>
+          {% else %}
+            <img src="/media/{{ item.id }}/file" alt="{{ item.display_title }}">
+          {% endif %}
+        </div>
+
+        {% if item.media_type == 'video' and not item.is_missing %}
+          <div class="codec-fallback hidden" data-codec-fallback="{{ item.id }}" style="margin-top:0.85rem;">
+            <strong>Trình duyệt không giải mã được codec của clip này (ví dụ AV1/AC-3 hoặc lỗi định dạng)</strong>
+            <p>Tệp gốc vẫn nguyên vẹn trong kho Drive: <span class="mono">{{ item.rel_path }}</span>. Bạn có thể mở thư mục gốc để xem bằng VLC / PotPlayer.</p>
+            <button type="button" class="btn btn-sm btn-primary" data-reveal-media="{{ item.id }}">Mở tệp gốc trong Explorer</button>
+          </div>
+        {% endif %}
+
+        {% if item.source_caption %}
+          <div class="stage-caption-box">
+            <div class="saved-notes-label" style="margin-bottom:0.35rem;">Tên tệp gốc đầy đủ</div>
+            <p style="margin:0;color:var(--ink-soft);">{{ item.source_caption }}</p>
+          </div>
+        {% endif %}
+      </div>
+
+      {% if item.txt_content %}
+        <div class="saved-notes-card" style="margin-top:0;">
+          <div class="saved-notes-head">
+            <span class="saved-notes-label">
+              Ghi chú lưu từ tệp
+              {% if item.txt_match_mode == 'manual' %}(ghép thủ công){% endif %}
+            </span>
+            <span class="mono" style="color:var(--ink-muted);">{{ item.paired_txt_rel_path }}</span>
+          </div>
+          {% for block in item.txt_content | parse_blocks %}
+            {% if block.kind == 'divider' %}
+              <hr class="saved-block-divider">
+            {% elif block.kind == 'marker' %}
+              <div class="saved-block-marker">✦</div>
+            {% elif block.kind == 'reply' %}
+              <p class="saved-block-reply">{{ block.text }}</p>
+            {% else %}
+              <p class="saved-block-para">{{ block.text }}</p>
+            {% endif %}
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+    <div>
+      <div class="panel-card">
+        <h1 style="margin:0 0 0.5rem;font-family:var(--font-serif);font-size:1.35rem;">{{ item.display_title }}</h1>
+        <div class="field-hint mono" style="margin-bottom:1rem;">{{ item.rel_path }}</div>
+
+        <form class="form-stack" action="/media/{{ item.id }}/edit" method="post">
+          <div class="field">
+            <label for="display_title">Tiêu đề hiển thị trong blog</label>
+            <input id="display_title" class="input" type="text" name="display_title" value="{{ item.display_title }}" required>
+            <span class="field-hint">Sửa ở đây chỉ lưu trong SQLite, không đổi tên tệp gốc trên Drive.</span>
+          </div>
+
+          <div class="field">
+            <label for="tags_text">Thẻ / Thành viên (cách nhau bằng dấu phẩy)</label>
+            <input id="tags_text" class="input" type="text" name="tags_text" value="{{ item.tags_text }}" placeholder="VD: Mayuyu, Takamina, AKBINGO!">
+          </div>
+
+          <div class="field">
+            <label for="user_note">Ghi chú nhanh của bạn</label>
+            <textarea id="user_note" class="textarea" name="user_note" rows="3" placeholder="Viết nhanh một câu nhớ về clip này…">{{ item.user_note }}</textarea>
+          </div>
+
+          <div class="header-actions">
+            <button type="submit" class="btn btn-navy">Lưu thông tin</button>
+            <a class="btn btn-primary" href="/posts/new?media_id={{ item.id }}">Đưa vào trình soạn bài →</a>
+          </div>
+        </form>
+      </div>
+
+      {% if item.linked_posts %}
+        <div class="panel-card">
+          <h3>Bài viết có dùng mục này</h3>
+          <ul class="side-list">
+            {% for p in item.linked_posts %}
+              <li>
+                <a href="/posts/{{ p.id }}">
+                  <span>{{ p.title }}</span>
+                  <span class="badge {% if p.status == 'draft' %}badge-warn{% else %}badge-ok{% endif %}">
+                    {{ 'Nháp' if p.status == 'draft' else 'Đã đăng' }}
+                  </span>
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      <div class="panel-card">
+        <h3>Ghép tệp ghi chú (.txt) thủ công</h3>
+        <p class="field-hint" style="margin:0 0 0.75rem;">
+          Trạng thái hiện tại:
+          <strong>
+            {% if item.txt_match_mode == 'manual' %}Ghép tay ({{ item.paired_txt_rel_path }})
+            {% elif item.txt_match_mode == 'auto' %}Tự động ({{ item.paired_txt_rel_path }})
+            {% elif item.txt_match_mode == 'ambiguous' %}Có nhiều ứng viên — cần chọn tay
+            {% else %}Chưa ghép TXT{% endif %}
+          </strong>
+        </p>
+
+        <form class="form-stack" action="/media/{{ item.id }}/pair-txt" method="post">
+          <div class="field">
+            <label for="txt_rel_path">Chọn tệp TXT từ kho nguồn</label>
+            <select id="txt_rel_path" class="select" name="txt_rel_path">
+              <option value="">— Không ghép / Gỡ liên kết thủ công —</option>
+              {% if same_dir_txts %}
+                <optgroup label="Cùng thư mục">
+                  {% for t in same_dir_txts %}
+                    <option value="{{ t }}" {% if item.paired_txt_rel_path == t %}selected{% endif %}>{{ t }}</option>
+                  {% endfor %}
+                </optgroup>
+              {% endif %}
+              {% if other_txts %}
+                <optgroup label="Thư mục khác trong kho">
+                  {% for t in other_txts %}
+                    <option value="{{ t }}" {% if item.paired_txt_rel_path == t %}selected{% endif %}>{{ t }}</option>
+                  {% endfor %}
+                </optgroup>
+              {% endif %}
+            </select>
+          </div>
+          <div>
+            <button type="submit" class="btn btn-sm">Lưu liên kết TXT</button>
+          </div>
+        </form>
+      </div>
+
+      {% if item.is_missing %}
+        <div class="panel-card" style="border-color:var(--err-ink);">
+          <h3>Gắn lại tệp sau khi đổi tên / chuyển chỗ</h3>
+          <p class="field-hint" style="margin:0 0 0.75rem;">
+            Chọn tệp mới vừa quét thấy (hoặc nhập đường dẫn tương đối trong kho Drive) để gắn lại vào đúng bản ghi #{{ item.id }} này.
+          </p>
+          <form class="form-stack" action="/media/{{ item.id }}/relink" method="post">
+            {% if available_targets %}
+              <div class="field">
+                <label for="target_media_id">Chọn tệp có sẵn trong danh mục</label>
+                <select id="target_media_id" class="select" name="target_media_id">
+                  <option value="">— Chọn tệp mới —</option>
+                  {% for t in available_targets %}
+                    <option value="{{ t.id }}">
+                      {{ t.rel_path }} ({{ t.size_bytes | fmt_size }}{% if t.size_bytes == item.size_bytes %} · trùng kích thước{% endif %})
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+            {% endif %}
+            <div class="field">
+              <label for="new_rel_path">Hoặc nhập đường dẫn tương đối mới</label>
+              <input id="new_rel_path" class="input mono" type="text" name="new_rel_path" placeholder="VD: akbingo/ten-moi.mp4">
+            </div>
+            <div>
+              <button type="submit" class="btn btn-primary">Gắn lại tệp</button>
+            </div>
+          </form>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}
