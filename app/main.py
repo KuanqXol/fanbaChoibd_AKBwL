@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, ImageStat
 
 from app.config import AppConfig, load_config
 from app.db import create_sqlite_backup, get_db, init_db
+from app.excel_preview import ensure_excel_preview
 from app.scanner import list_all_txt_files_in_source, scan_library
 from app.seed import seed_initial_posts
 from app.services import (
@@ -198,6 +199,8 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "saved_posts": conn.execute("SELECT COUNT(*) FROM posts WHERE is_favorite = 1").fetchone()[0],
                 "saved_media": conn.execute("SELECT COUNT(*) FROM media WHERE is_favorite = 1").fetchone()[0],
                 "docs": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind != 'long_video'").fetchone()[0],
+                "excel": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind = 'excel'").fetchone()[0],
+                "other_docs": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind IN ('pdf', 'word')").fetchone()[0],
                 "long_videos": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind = 'long_video'").fetchone()[0],
                 "notes": conn.execute("SELECT COUNT(*) FROM collection_notes WHERE is_missing = 0").fetchone()[0],
             }
@@ -516,6 +519,80 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         )
 
     # ------------------------------------------------------------------
+    # 2A-EXCEL. MỤC EXCEL RIÊNG VỚI ẢNH XEM TRƯỚC TỪNG WORKBOOK
+    # ------------------------------------------------------------------
+    @app.get("/excel", response_class=HTMLResponse)
+    def excel_page(
+        request: Request,
+        q: str = Query(default=""),
+        folder: str = Query(default=""),
+    ):
+        with get_db(cfg.db_path) as conn:
+            items, matched_aliases = search_documents(
+                conn,
+                q=q,
+                doc_kind="excel",
+                include_long_videos=False,
+            )
+            # Collect available folder labels for quick filtering
+            all_excels, _ = search_documents(conn, doc_kind="excel", include_long_videos=False)
+            folder_counts: dict[str, int] = {}
+            for e in all_excels:
+                lbl = e["collection_label"]
+                folder_counts[lbl] = folder_counts.get(lbl, 0) + 1
+
+            if folder.strip():
+                items = [e for e in items if e["collection_label"] == folder.strip()]
+
+            # Ensure fresh preview metadata & cached JPEG for each displayed workbook (fast cache hit!)
+            for d in items:
+                _, meta = ensure_excel_preview(conn, cfg, d)
+                d["preview_meta"] = meta
+
+        base_params = {"q": q.strip(), "folder": folder.strip()}
+        current_excel_url = _build_query_url("/excel", base_params)
+
+        def excel_url(**overrides: Any) -> str:
+            return _build_query_url("/excel", base_params, **overrides)
+
+        return templates.TemplateResponse(
+            request,
+            "excel.html",
+            _base_context(
+                request,
+                "library",
+                library_tab="excel",
+                items=items,
+                folder_counts=folder_counts,
+                q=q,
+                folder=folder.strip(),
+                matched_aliases=matched_aliases,
+                excel_url=excel_url,
+                current_excel_url=current_excel_url,
+            ),
+        )
+
+    @app.get("/documents/{doc_id}/preview")
+    def serve_document_preview(request: Request, doc_id: int):
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+            if not doc or doc["doc_kind"] != "excel":
+                raise HTTPException(status_code=404, detail="Không có ảnh xem trước cho tài liệu này.")
+            preview_path, _ = ensure_excel_preview(conn, cfg, doc)
+        if not preview_path or not preview_path.is_file():
+            raise HTTPException(status_code=404, detail="Tệp Excel hiện tạm thiếu.")
+        cache_header = (
+            "public, max-age=31536000, immutable"
+            if request.query_params.get("v")
+            else "no-cache"
+        )
+        return FileResponse(
+            path=preview_path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": cache_header},
+        )
+
+    # ------------------------------------------------------------------
     # 2B. TÀI LIỆU & VIDEO DÀI (DOCUMENTS) + GHI CHÚ KHO (NOTES)
     # ------------------------------------------------------------------
     @app.get("/documents", response_class=HTMLResponse)
@@ -584,22 +661,27 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             doc = get_document_by_id(conn, doc_id)
             if not doc:
                 raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
-        # Live disk verification so missing state is accurate immediately
-        disk_ok = False
-        if not doc["is_missing"]:
-            try:
-                _resolve_media_file(cfg, doc["rel_path"])
-                disk_ok = True
-            except HTTPException:
-                disk_ok = False
-        doc["disk_ok"] = disk_ok
+            # Live disk verification so missing state is accurate immediately
+            disk_ok = False
+            if not doc["is_missing"]:
+                try:
+                    _resolve_media_file(cfg, doc["rel_path"])
+                    disk_ok = True
+                except HTTPException:
+                    disk_ok = False
+            doc["disk_ok"] = disk_ok
+            if doc["doc_kind"] == "excel" and disk_ok:
+                _, meta = ensure_excel_preview(conn, cfg, doc)
+                doc["preview_meta"] = meta
+            else:
+                doc["preview_meta"] = {}
         return templates.TemplateResponse(
             request,
             "document_detail.html",
             _base_context(
                 request,
                 "library",
-                library_tab="documents",
+                library_tab="excel" if doc["doc_kind"] == "excel" else "documents",
                 doc=doc,
                 return_to=safe_return,
                 has_custom_return=has_custom_return,

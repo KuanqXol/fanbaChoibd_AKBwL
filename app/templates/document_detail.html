@@ -4,7 +4,7 @@
 {% block content %}
   <div class="article-top-bar">
     <a class="btn btn-sm btn-ghost" href="{{ return_to }}">
-      {% if has_custom_return %}← Quay lại danh sách đang duyệt{% else %}← Quay lại Tài liệu{% endif %}
+      {% if has_custom_return %}← Quay lại danh sách đang duyệt{% elif doc.doc_kind == 'excel' %}← Quay lại Excel{% else %}← Quay lại Tài liệu{% endif %}
     </a>
     <div class="header-actions" style="flex-wrap:wrap;">
       {% if doc.disk_ok %}
@@ -58,14 +58,44 @@
         loading="lazy"
       ></iframe>
     </section>
+  {% elif doc.doc_kind == 'excel' %}
+    {% set meta = doc.preview_meta or {} %}
+    <section class="media-stage is-single" aria-label="Ảnh xem trước workbook Excel">
+      <div class="stage-header">
+        <span class="field-hint">
+          {% if meta.sheet_name %}
+            Sheet đại diện: <strong>{{ meta.sheet_name }}</strong>
+            {% if meta.sheet_count %} · {{ meta.sheet_count }} sheet{% endif %}
+          {% else %}
+            {{ meta.status_label or 'Xem trước workbook Excel' }}
+          {% endif %}
+        </span>
+        <span class="field-hint">{{ meta.status_label }}</span>
+      </div>
+      <div class="poster-frame" style="border:1px solid var(--border);">
+        <img
+          src="/documents/{{ doc.id }}/preview?v={{ doc.preview_version or 1 }}"
+          alt="Xem trước bảng tính {{ doc.display_title }}"
+          style="--poster-focus: 50% 0%;"
+        >
+      </div>
+      {% if meta.sheet_names %}
+        <div class="field-hint" style="margin-top:0.75rem;">
+          Danh sách sheet: <strong>{{ meta.sheet_names | join(' · ') }}</strong>
+        </div>
+      {% endif %}
+      <div class="header-actions" style="margin-top:0.9rem;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" data-open-doc="{{ doc.id }}">Mở tệp gốc trong Excel</button>
+        <button type="button" class="btn" data-reveal-doc="{{ doc.id }}">Hiện trong Explorer</button>
+        <a class="btn btn-ghost" href="/excel">← Mục Excel</a>
+      </div>
+    </section>
   {% else %}
     <section class="panel-card" style="max-width:720px;">
       <h2>Mở trực tiếp từ kho cục bộ</h2>
       <p class="field-hint" style="margin:0 0 1rem;">
         {% if doc.doc_kind == 'long_video' %}
           Tệp này vượt ngưỡng phát trực tiếp trên web ({{ config.max_file_bytes | fmt_size }}). Bạn có thể mở thẳng bằng trình phát mặc định trên Windows (VLC / PotPlayer / Media Player) hoặc mở thư mục chứa tệp.
-        {% elif doc.doc_kind == 'excel' %}
-          Bảng tính Excel được mở trực tiếp bằng ứng dụng mặc định trên máy để giữ đầy đủ sheet, màu ô và ghi chú.
         {% else %}
           Tệp Word được mở trực tiếp bằng ứng dụng mặc định trên máy để giữ nguyên hình ảnh nhúng và định dạng gốc.
         {% endif %}

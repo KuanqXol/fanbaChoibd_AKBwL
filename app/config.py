@@ -41,12 +41,17 @@ class AppConfig:
         return self.cache_dir / "posters"
 
     @property
+    def excel_previews_dir(self) -> Path:
+        return self.cache_dir / "excel_previews"
+
+    @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
 
     def ensure_data_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.posters_dir.mkdir(parents=True, exist_ok=True)
+        self.excel_previews_dir.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
 
 

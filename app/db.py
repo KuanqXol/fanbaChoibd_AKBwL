@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS documents (
     mtime_ns INTEGER NOT NULL DEFAULT 0,
     display_title TEXT NOT NULL,
     is_missing INTEGER NOT NULL DEFAULT 0,
+    preview_meta_json TEXT NOT NULL DEFAULT '{}',
+    preview_mtime_ns INTEGER NOT NULL DEFAULT 0,
+    preview_size_bytes INTEGER NOT NULL DEFAULT 0,
+    preview_version INTEGER NOT NULL DEFAULT 0,
     last_seen_scan INTEGER NOT NULL DEFAULT 1,
     last_seen_at TEXT NOT NULL,
     search_text TEXT NOT NULL DEFAULT ''
@@ -231,10 +235,25 @@ def _migrate_media_poster_columns(conn: sqlite3.Connection, posters_dir: Path | 
                 )
 
 
+def _migrate_document_preview_columns(conn: sqlite3.Connection) -> None:
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}
+    if not cols:
+        return
+    if "preview_meta_json" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_meta_json TEXT NOT NULL DEFAULT '{}'")
+    if "preview_mtime_ns" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_mtime_ns INTEGER NOT NULL DEFAULT 0")
+    if "preview_size_bytes" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_size_bytes INTEGER NOT NULL DEFAULT 0")
+    if "preview_version" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN preview_version INTEGER NOT NULL DEFAULT 0")
+
+
 def init_db(db_path: Path, posters_dir: Path | None = None) -> None:
     with get_db(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         _migrate_media_poster_columns(conn, posters_dir=posters_dir)
+        _migrate_document_preview_columns(conn)
         seed_default_aliases(conn)
 
 
