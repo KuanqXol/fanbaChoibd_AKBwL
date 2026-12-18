@@ -21,7 +21,10 @@ from app.db import create_sqlite_backup, get_db, init_db
 from app.scanner import list_all_txt_files_in_source, scan_library
 from app.seed import seed_initial_posts
 from app.services import (
+    COLLECTION_DEFS,
+    DIR_TO_COLLECTION_SLUG,
     get_alias_groups,
+    get_collection_detail,
     get_collection_stats,
     get_document_by_id,
     get_document_counts,
@@ -338,6 +341,11 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 (conn.execute("SELECT value FROM app_settings WHERE key = 'scan_seq'").fetchone() or {"value": "1"})["value"]
             )
             missing_poster_count = len(get_poster_candidates(conn, cfg.posters_dir, limit=200))
+            context_dir = dir_prefix.strip() or (effective_group if effective_group and effective_group != "root" else "")
+            context_notes: list[dict[str, Any]] = []
+            if context_dir:
+                context_notes, _ = list_collection_notes(conn, dir_rel=context_dir)
+            context_collection_slug = DIR_TO_COLLECTION_SLUG.get(context_dir, "")
 
         base_params = {
             "q": q.strip(),
@@ -407,6 +415,56 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 lib_url=lib_url,
                 active_filters=active_filters,
                 current_library_url=current_library_url,
+                context_notes=context_notes,
+                context_collection_slug=context_collection_slug,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 2C. TRANG BỘ SƯU TẬP (MAYUKI, DOUBLEMATSUI, KỶ NIỆM, AKBINGO!...)
+    # ------------------------------------------------------------------
+    @app.get("/collections/{slug}", response_class=HTMLResponse)
+    def collection_page(
+        request: Request,
+        slug: str,
+        branch: str = Query(default=""),
+        q: str = Query(default=""),
+        only_txt: int = Query(default=0),
+    ):
+        with get_db(cfg.db_path) as conn:
+            data = get_collection_detail(
+                conn,
+                slug,
+                branch_dir=branch,
+                q=q,
+                only_txt=bool(only_txt),
+            )
+        if not data:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bộ sưu tập.")
+
+        base_params = {
+            "branch": branch.strip(),
+            "q": q.strip(),
+            "only_txt": 1 if only_txt else 0,
+        }
+        current_col_url = _build_query_url(f"/collections/{slug}", base_params)
+
+        def col_url(**overrides: Any) -> str:
+            return _build_query_url(f"/collections/{slug}", base_params, **overrides)
+
+        return templates.TemplateResponse(
+            request,
+            "collection.html",
+            _base_context(
+                request,
+                "library",
+                col=data,
+                slug=slug,
+                branch=branch.strip(),
+                q=q,
+                only_txt=bool(only_txt),
+                col_url=col_url,
+                current_col_url=current_col_url,
             ),
         )
 
@@ -552,6 +610,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
     def notes_page(request: Request, q: str = Query(default="")):
         with get_db(cfg.db_path) as conn:
             notes, matched_aliases = list_collection_notes(conn, q=q)
+        for n in notes:
+            slug = DIR_TO_COLLECTION_SLUG.get(n["dir_rel"], "")
+            n["target_url"] = f"/collections/{slug}" if slug else "/library"
         return templates.TemplateResponse(
             request,
             "notes.html",
@@ -687,7 +748,12 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         )
 
     @app.get("/posts/{post_id}", response_class=HTMLResponse)
-    def post_detail_page(request: Request, post_id: int):
+    def post_detail_page(
+        request: Request,
+        post_id: int,
+        return_to: str = Query(default=""),
+        return_label: str = Query(default=""),
+    ):
         with get_db(cfg.db_path) as conn:
             post = get_post_by_id(conn, post_id)
             if not post:
@@ -706,10 +772,23 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             from app.services import enrich_post
             related = [enrich_post(conn, dict(r)) for r in related_rows]
 
+        default_back = "/?status=draft" if post["status"] == "draft" else "/"
+        safe_return = _safe_return_url(return_to, fallback=default_back)
+        back_label = return_label.strip() if (return_to.strip() and return_label.strip()) else (
+            "Quay lại bộ sưu tập" if safe_return.startswith("/collections/") else "Nhật ký"
+        )
+
         return templates.TemplateResponse(
             request,
             "post_detail.html",
-            _base_context(request, "home", post=post, related_posts=related),
+            _base_context(
+                request,
+                "home",
+                post=post,
+                related_posts=related,
+                return_to=safe_return,
+                return_label=back_label,
+            ),
         )
 
     @app.get("/posts/{post_id}/edit", response_class=HTMLResponse)

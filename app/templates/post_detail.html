@@ -5,7 +5,7 @@
   {% set is_album = (post.media_items | length) > 1 %}
   <article class="article-wrap">
     <div class="article-top-bar">
-      <a class="btn btn-sm btn-ghost" href="{% if post.status == 'draft' %}/?status=draft{% else %}/{% endif %}">← Nhật ký</a>
+      <a class="btn btn-sm btn-ghost" href="{{ return_to }}">← {{ return_label }}</a>
       <div class="header-actions">
         <form action="/posts/{{ post.id }}/favorite" method="post">
           <button type="submit" class="btn btn-sm btn-ghost btn-fav {% if post.is_favorite %}is-active{% endif %}">

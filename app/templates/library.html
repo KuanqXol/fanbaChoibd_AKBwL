@@ -123,6 +123,29 @@
     </div>
   {% endif %}
 
+  {% if context_notes or context_collection_slug %}
+    <div class="collection-context-strip">
+      {% if context_notes %}
+        {% for cn in context_notes %}
+          <details class="collection-note-box">
+            <summary class="collection-note-summary">
+              <span class="saved-notes-label">Ghi chú lưu từ tệp · {{ cn.collection_label }}</span>
+              <span class="mono field-hint">{{ cn.rel_path }}</span>
+            </summary>
+            <div class="collection-note-body prose">
+              <p style="margin:0;">{{ cn.content }}</p>
+            </div>
+          </details>
+        {% endfor %}
+      {% endif %}
+      {% if context_collection_slug %}
+        <div style="display:flex;justify-content:flex-end;margin-top:0.5rem;">
+          <a class="btn btn-sm" href="/collections/{{ context_collection_slug }}">Mở trang Bộ sưu tập đầy đủ (ghi chú, album &amp; video dài) →</a>
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+
   {% if items %}
     {% set ret_suffix = ('?return_to=' ~ (current_library_url | urlencode)) if current_library_url != '/library' else '' %}
     <div class="media-grid">

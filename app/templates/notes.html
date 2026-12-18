@@ -55,11 +55,7 @@
             </div>
             <div class="header-actions">
               <span class="mono field-hint">{{ n.rel_path }}</span>
-              {% if n.dir_rel %}
-                <a class="btn btn-sm" href="/library?dir={{ n.dir_rel | urlencode }}">Mở nhóm này →</a>
-              {% else %}
-                <a class="btn btn-sm" href="/library">Mở Thư viện →</a>
-              {% endif %}
+              <a class="btn btn-sm" href="{{ n.target_url }}">Mở bộ sưu tập →</a>
             </div>
           </div>
           <div class="prose" style="font-size:1.02rem;line-height:1.82;">

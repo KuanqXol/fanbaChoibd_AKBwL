@@ -975,6 +975,43 @@ img, video {
   background: #fff;
 }
 
+/* Collection Editorial Page & Inline Notes */
+.collection-hero {
+  margin-bottom: 1.75rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.collection-context-strip {
+  margin-bottom: 1.35rem;
+}
+.collection-note-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem 1.15rem;
+}
+.collection-note-summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  list-style: none;
+}
+.collection-note-summary::-webkit-details-marker {
+  display: none;
+}
+.collection-note-body {
+  margin-top: 0.85rem;
+  padding-top: 0.85rem;
+  border-top: 1px dashed var(--border);
+  font-size: 1rem;
+  line-height: 1.8;
+  max-width: var(--reading-width);
+}
+
 .media-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));

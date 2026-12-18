@@ -873,8 +873,8 @@ def get_featured_collections(
         {
             "key": "mayuki",
             "title": "Mayuki",
-            "subtitle": "Những khoảnh khắc, sinh nhật và bài lưu về Mayuyu & Yukirin.",
-            "url": "/library?group=x%C3%A0o+c%C3%BAp+p%E1%BB%93&dir=x%C3%A0o+c%C3%BAp+p%E1%BB%93%2FMayuki",
+            "subtitle": "Những khoảnh khắc, sinh nhật, ghi chú và video dài về Mayuyu & Yukirin.",
+            "url": "/collections/mayuki",
             "where": "is_missing = 0 AND (dir_rel = 'xào cúp pồ/Mayuki' OR dir_rel LIKE 'xào cúp pồ/Mayuki/%')",
             "params": (),
             "min_items": 2,
@@ -883,7 +883,7 @@ def get_featured_collections(
             "key": "akbingo",
             "title": "AKBINGO!",
             "subtitle": "Dokkiri, Muchaburi và những trích đoạn khó quên trên show.",
-            "url": "/library?group=akbingo",
+            "url": "/collections/akbingo",
             "where": "is_missing = 0 AND collection_group = ?",
             "params": ("akbingo",),
             "min_items": 2,
@@ -892,7 +892,7 @@ def get_featured_collections(
             "key": "anni",
             "title": "Kỷ niệm",
             "subtitle": "Các dấu mốc 10 năm, 20 năm, Team K và Team B của AKB48.",
-            "url": "/library?group=Anni",
+            "url": "/collections/anni",
             "where": "is_missing = 0 AND collection_group = ?",
             "params": ("Anni",),
             "min_items": 2,
@@ -1154,3 +1154,213 @@ def list_collection_notes(
             scored.append((s, item))
     scored.sort(key=lambda pair: (-pair[0], pair[1]["rel_path"]))
     return [pair[1] for pair in scored], matched_names
+
+
+COLLECTION_DEFS: dict[str, dict[str, Any]] = {
+    "mayuki": {
+        "slug": "mayuki",
+        "title": "Mayuki",
+        "subtitle": "Những khoảnh khắc, cụm sinh nhật Mayuyu, ghi chú và các bản live dài của Mayuyu & Yukirin.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "xào cúp pồ/Mayuki",
+        "note_dirs": ["xào cúp pồ/Mayuki"],
+        "doc_query": "",
+    },
+    "doublematsui": {
+        "slug": "doublematsui",
+        "title": "DoubleMatsui",
+        "subtitle": "Góc lưu niệm Matsui Jurina & Matsui Rena cùng ghi chú nguồn cảm hứng làm blog.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "xào cúp pồ/DoubleMatsui",
+        "note_dirs": ["xào cúp pồ/DoubleMatsui"],
+        "doc_query": "",
+    },
+    "anni": {
+        "slug": "anni",
+        "title": "Kỷ niệm",
+        "subtitle": "Các dấu mốc kỷ niệm 10 năm, 20 năm, Team K và Team B của AKB48.",
+        "group": "Anni",
+        "dir_prefix": "",
+        "note_dirs": ["Anni"],
+        "doc_query": "Anni",
+    },
+    "akbingo": {
+        "slug": "akbingo",
+        "title": "AKBINGO!",
+        "subtitle": "Các trích đoạn Dokkiri, Muchaburi và bảng ghi chú tập AKBINGO!.",
+        "group": "akbingo",
+        "dir_prefix": "",
+        "note_dirs": ["akbingo"],
+        "doc_query": "AKBINGO",
+    },
+    "xao-cup-po": {
+        "slug": "xao-cup-po",
+        "title": "Xào cúp pồ",
+        "subtitle": "Tổng hợp các nhánh Mayuki, KojiYuu, AtsuMina, DoubleMatsui và SayuMai.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "",
+        "note_dirs": ["xào cúp pồ"],
+        "doc_query": "",
+    },
+    "kojiyuu": {
+        "slug": "kojiyuu",
+        "title": "KojiYuu",
+        "subtitle": "Các khoảnh khắc giữa Kojima Haruna và Oshima Yuko.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "xào cúp pồ/KojiYuu",
+        "note_dirs": ["xào cúp pồ/KojiYuu"],
+        "doc_query": "",
+    },
+    "atsumina": {
+        "slug": "atsumina",
+        "title": "AtsuMina",
+        "subtitle": "Các khoảnh khắc giữa Maeda Atsuko và Takahashi Minami.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "xào cúp pồ/AtsuMina",
+        "note_dirs": ["xào cúp pồ/AtsuMina"],
+        "doc_query": "",
+    },
+    "sayumai": {
+        "slug": "sayumai",
+        "title": "SayuMai",
+        "subtitle": "Khoảnh khắc Shiraishi Mai & Matsumura Sayuri kèm ghi chú ghép tay.",
+        "group": "xào cúp pồ",
+        "dir_prefix": "xào cúp pồ/SayuMai",
+        "note_dirs": ["xào cúp pồ/SayuMai"],
+        "doc_query": "",
+    },
+}
+
+DIR_TO_COLLECTION_SLUG: dict[str, str] = {
+    "xào cúp pồ/Mayuki": "mayuki",
+    "xào cúp pồ/DoubleMatsui": "doublematsui",
+    "xào cúp pồ/KojiYuu": "kojiyuu",
+    "xào cúp pồ/AtsuMina": "atsumina",
+    "xào cúp pồ/SayuMai": "sayumai",
+    "xào cúp pồ": "xao-cup-po",
+    "Anni": "anni",
+    "akbingo": "akbingo",
+}
+
+
+def get_collection_detail(
+    conn: sqlite3.Connection,
+    slug: str,
+    *,
+    branch_dir: str = "",
+    q: str = "",
+    only_txt: bool = False,
+) -> dict[str, Any] | None:
+    spec = COLLECTION_DEFS.get(slug)
+    if not spec:
+        return None
+
+    base_dir = spec["dir_prefix"]
+    base_group = spec["group"]
+    active_dir = branch_dir.strip() if branch_dir.strip() else base_dir
+
+    # Ensure branch_dir stays within the collection's scope
+    if base_dir and active_dir != base_dir and not active_dir.startswith(f"{base_dir}/"):
+        active_dir = base_dir
+
+    media_items, matched_aliases = search_media(
+        conn,
+        q=q,
+        group=base_group,
+        dir_prefix=active_dir,
+        only_with_txt=only_txt,
+    )
+
+    # Sub-branches strictly inside this collection
+    if base_dir:
+        sub_rows = conn.execute(
+            """
+            SELECT dir_rel, COUNT(*) AS total
+            FROM media
+            WHERE is_missing = 0 AND (dir_rel = ? OR dir_rel LIKE ?)
+            GROUP BY dir_rel
+            ORDER BY dir_rel ASC
+            """,
+            (base_dir, f"{base_dir}/%"),
+        ).fetchall()
+        subbranches = []
+        if len(sub_rows) > 1:
+            for r in sub_rows:
+                lbl = "Sinh nhật Mayuyu" if r["dir_rel"].endswith("/sinh nhật") else spec["title"]
+                subbranches.append({"dir_rel": r["dir_rel"], "label": lbl, "total": r["total"]})
+    else:
+        subbranches = get_subbranch_stats(conn, base_group)
+
+    # Inline collection notes (`1 - note.txt`) for this collection
+    notes: list[dict[str, Any]] = []
+    for nd in spec["note_dirs"]:
+        found_notes, _ = list_collection_notes(conn, dir_rel=nd)
+        notes.extend(found_notes)
+
+    # Long videos (> 1 GB) belonging to this collection
+    long_videos, _ = search_documents(
+        conn,
+        doc_kind="long_video",
+        group=base_group,
+        dir_prefix=base_dir,
+        include_long_videos=True,
+    )
+
+    # Related documents (e.g. Excel workbooks for AKBINGO! or Anni)
+    related_docs: list[dict[str, Any]] = []
+    if spec.get("doc_query"):
+        related_docs, _ = search_documents(
+            conn, q=spec["doc_query"], include_long_videos=False
+        )
+
+    # Related published journal posts (posts that attach any media from this collection's scope)
+    all_scope_ids = [
+        r["id"]
+        for r in conn.execute(
+            """
+            SELECT id FROM media
+            WHERE collection_group = ?
+              AND (? = '' OR dir_rel = ? OR dir_rel LIKE ?)
+            """,
+            (base_group, base_dir, base_dir, f"{base_dir}/%"),
+        ).fetchall()
+    ]
+    related_posts: list[dict[str, Any]] = []
+    if all_scope_ids:
+        placeholders = ",".join("?" for _ in all_scope_ids)
+        post_rows = conn.execute(
+            f"""
+            SELECT DISTINCT p.*
+            FROM posts p
+            JOIN post_media pm ON pm.post_id = p.id
+            WHERE pm.media_id IN ({placeholders}) AND p.status = 'published'
+            ORDER BY p.is_pinned DESC, COALESCE(p.published_at, p.updated_at) DESC
+            """,
+            all_scope_ids,
+        ).fetchall()
+        related_posts = [enrich_post(conn, dict(r)) for r in post_rows]
+
+    # Child collection quick links (useful for xào cúp pồ overview)
+    child_collections = []
+    if slug == "xao-cup-po":
+        for child_slug in ("mayuki", "kojiyuu", "atsumina", "doublematsui", "sayumai"):
+            c_spec = COLLECTION_DEFS[child_slug]
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM media WHERE is_missing = 0 AND (dir_rel = ? OR dir_rel LIKE ?)",
+                (c_spec["dir_prefix"], f"{c_spec['dir_prefix']}/%"),
+            ).fetchone()[0]
+            if cnt > 0:
+                child_collections.append({"slug": child_slug, "title": c_spec["title"], "total": cnt})
+
+    return {
+        "spec": spec,
+        "media_items": media_items,
+        "matched_aliases": matched_aliases,
+        "subbranches": subbranches,
+        "active_dir": active_dir,
+        "notes": notes,
+        "long_videos": long_videos,
+        "related_docs": related_docs,
+        "related_posts": related_posts,
+        "child_collections": child_collections,
+    }
