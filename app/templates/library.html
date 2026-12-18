@@ -105,7 +105,7 @@
   {% if active_filters %}
     <div class="active-scope-bar" aria-label="Điều kiện lọc đang áp dụng">
       <div class="active-scope-chips">
-        <span class="active-scope-count">Đang lọc ({{ items | length }} kết quả):</span>
+        <span class="active-scope-count">Phạm vi Khoảnh khắc ({{ items | length }} kết quả):</span>
         {% for af in active_filters %}
           <a class="scope-chip" href="{{ af.remove_url }}" title="Gỡ điều kiện này">
             <span>{{ af.label }}</span>
@@ -113,7 +113,25 @@
           </a>
         {% endfor %}
       </div>
-      <a class="btn btn-ghost btn-sm" href="/library">Đặt lại tất cả</a>
+      <div class="header-actions">
+        {% if q %}
+          <a class="btn btn-sm" href="/search?q={{ q | urlencode }}">Tìm trong toàn kho →</a>
+        {% endif %}
+        <a class="btn btn-ghost btn-sm" href="/library">Đặt lại tất cả</a>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if q and (extra_doc_hits or extra_note_hits) %}
+    <div class="banner">
+      <span>
+        Ngoài Khoảnh khắc, còn tìm thấy
+        {% if extra_doc_hits %}<strong>{{ extra_doc_hits }} tài liệu / video dài</strong>{% endif %}
+        {% if extra_doc_hits and extra_note_hits %} và {% endif %}
+        {% if extra_note_hits %}<strong>{{ extra_note_hits }} ghi chú kho</strong>{% endif %}
+        khớp “{{ q }}”.
+      </span>
+      <a class="btn btn-sm btn-primary" href="/search?q={{ q | urlencode }}">Xem kết quả toàn kho →</a>
     </div>
   {% endif %}
 

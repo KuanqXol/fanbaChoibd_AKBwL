@@ -1364,3 +1364,57 @@ def get_collection_detail(
         "related_posts": related_posts,
         "child_collections": child_collections,
     }
+
+
+def search_all_vault(conn: sqlite3.Connection, q: str) -> dict[str, Any]:
+    """
+    Unified read-only search across published posts, drafts (kept clearly separate),
+    playable media, documents + long videos, and collection notes.
+    """
+    query = q.strip()
+    if not query:
+        return {
+            "q": "",
+            "matched_aliases": [],
+            "posts": [],
+            "drafts": [],
+            "media": [],
+            "documents": [],
+            "notes": [],
+            "total": 0,
+            "docs_first": False,
+        }
+
+    pub_posts, a1 = search_posts(conn, q=query, status="published")
+    draft_posts, a2 = search_posts(conn, q=query, status="draft")
+    media_items, a3 = search_media(conn, q=query)
+    doc_items, a4 = search_documents(conn, q=query, include_long_videos=True)
+    note_items, a5 = list_collection_notes(conn, q=query)
+
+    aliases: list[str] = []
+    for lst in (a1, a2, a3, a4, a5):
+        for name in lst:
+            if name not in aliases:
+                aliases.append(name)
+
+    # Highlight documents section above media when a document has a direct strong title/filename match
+    top_doc_score = doc_items[0].get("_score", 0) if doc_items else 0
+    top_media_score = media_items[0].get("_score", 0) if media_items else 0
+    docs_first = bool(doc_items) and (top_doc_score >= top_media_score or top_doc_score >= 90)
+
+    for n in note_items:
+        slug = DIR_TO_COLLECTION_SLUG.get(n["dir_rel"], "")
+        n["target_url"] = f"/collections/{slug}" if slug else "/library"
+
+    total = len(pub_posts) + len(media_items) + len(doc_items) + len(note_items)
+    return {
+        "q": query,
+        "matched_aliases": aliases,
+        "posts": pub_posts,
+        "drafts": draft_posts,
+        "media": media_items,
+        "documents": doc_items,
+        "notes": note_items,
+        "total": total,
+        "docs_first": docs_first,
+    }

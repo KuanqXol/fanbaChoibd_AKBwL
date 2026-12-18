@@ -140,7 +140,7 @@
         </label>
         <button type="submit" class="btn btn-primary btn-sm">Lọc</button>
         {% if q %}
-          <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Tìm “{{ q }}” trong toàn kho →</a>
+          <a class="btn btn-sm" href="/search?q={{ q | urlencode }}">Tìm “{{ q }}” trong toàn kho →</a>
         {% endif %}
       </form>
 

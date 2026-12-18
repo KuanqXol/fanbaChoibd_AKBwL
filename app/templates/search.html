@@ -1,0 +1,329 @@
+{% extends "base.html" %}
+{% block title %}{% if q %}Tìm “{{ q }}” · {% endif %}Tìm kiếm toàn kho · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <div>
+      <h1 class="section-title" style="font-size:1.6rem;">
+        {% if q %}Kết quả toàn kho cho “{{ q }}”{% else %}Tìm kiếm toàn kho{% endif %}
+      </h1>
+      <div class="field-hint">
+        {% if q %}
+          Tổng <strong>{{ res.total }}</strong> kết quả ({{ res.posts | length }} bài viết · {{ res.media | length }} clip &amp; ảnh · {{ res.documents | length }} tài liệu/video dài · {{ res.notes | length }} ghi chú)
+        {% else %}
+          Tìm cùng lúc trên Bài viết, Clip &amp; ảnh, Tài liệu (PDF, Excel, Word, video dài) và Ghi chú kho — hỗ trợ tiếng Việt không dấu (<span class="mono">đ → d</span>) và từ điển biệt danh.
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <div class="filter-panel">
+    <form class="filter-row" action="/search" method="get">
+      <input
+        class="filter-search"
+        type="search"
+        name="q"
+        value="{{ q }}"
+        placeholder="Nhập từ khóa (VD: Aitakatta, Lịch Takamina, AKBINGO.xlsx, Saitama, anh Nam, dai hoi)…"
+        aria-label="Từ khóa tìm kiếm toàn kho"
+      >
+      {% if scope != 'all' %}<input type="hidden" name="scope" value="{{ scope }}">{% endif %}
+      <button type="submit" class="btn btn-primary btn-sm">Tìm toàn kho</button>
+      {% if q or scope != 'all' %}
+        <a class="btn btn-ghost btn-sm" href="/search">Xóa</a>
+      {% endif %}
+    </form>
+
+    {% if q %}
+      <div class="chip-bar" aria-label="Lọc nhóm kết quả">
+        <a class="chip {% if scope == 'all' %}is-active{% endif %}" href="{{ search_url(scope='') }}">
+          Tất cả ({{ res.total }})
+        </a>
+        <a class="chip {% if scope == 'posts' %}is-active{% endif %}" href="{{ search_url(scope='posts') }}">
+          Bài viết ({{ res.posts | length }})
+        </a>
+        <a class="chip {% if scope == 'media' %}is-active{% endif %}" href="{{ search_url(scope='media') }}">
+          Clip &amp; ảnh ({{ res.media | length }})
+        </a>
+        <a class="chip {% if scope == 'documents' %}is-active{% endif %}" href="{{ search_url(scope='documents') }}">
+          Tài liệu &amp; Video dài ({{ res.documents | length }})
+        </a>
+        <a class="chip {% if scope == 'notes' %}is-active{% endif %}" href="{{ search_url(scope='notes') }}">
+          Ghi chú ({{ res.notes | length }})
+        </a>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if res.matched_aliases %}
+    <div class="banner banner-ok">
+      <span>Mở rộng theo từ điển biệt danh: <strong>{{ res.matched_aliases | join(', ') }}</strong></span>
+    </div>
+  {% endif %}
+
+  {% if not q %}
+    <div class="empty-state">
+      <h3>Gõ bất kỳ tên bài, clip, tài liệu hay biệt danh nào</h3>
+      <p>Gợi ý thử nhanh:</p>
+      <div class="chip-bar" style="justify-content:center;">
+        <a class="chip" href="/search?q=Aitakatta">Aitakatta</a>
+        <a class="chip" href="/search?q=L%E1%BB%8Bch+Takamina">Lịch Takamina</a>
+        <a class="chip" href="/search?q=AKBINGO.xlsx">AKBINGO.xlsx</a>
+        <a class="chip" href="/search?q=Saitama">Saitama</a>
+        <a class="chip" href="/search?q=anh+Nam">anh Nam</a>
+        <a class="chip" href="/search?q=dai+hoi">dai hoi</a>
+      </div>
+    </div>
+  {% else %}
+    {% set ret_q = '?return_to=' ~ (current_search_url | urlencode) %}
+
+    {% if scope != 'all' %}
+      <div class="active-scope-bar">
+        <div class="active-scope-chips">
+          <span class="active-scope-count">Đang giới hạn nhóm:</span>
+          <a class="scope-chip" href="{{ search_url(scope='') }}">
+            {% if scope == 'posts' %}Chỉ Bài viết
+            {% elif scope == 'media' %}Chỉ Clip &amp; ảnh
+            {% elif scope == 'documents' %}Chỉ Tài liệu &amp; Video dài
+            {% else %}Chỉ Ghi chú{% endif %}
+            <span class="scope-chip-x">×</span>
+          </a>
+        </div>
+        <a class="btn btn-sm" href="{{ search_url(scope='') }}">Mở rộng ra toàn kho ({{ res.total }} kết quả)</a>
+      </div>
+    {% endif %}
+
+    {% macro render_documents_block() %}
+      {% if res.documents %}
+        <section class="editorial-section" aria-label="Tài liệu và video dài khớp tìm kiếm">
+          <div class="section-bar">
+            <h2 class="section-kicker-title">Tài liệu &amp; Video dài ({{ res.documents | length }})</h2>
+            <a class="field-hint" href="/documents?q={{ q | urlencode }}">Mở trong mục Tài liệu →</a>
+          </div>
+          <div class="doc-list">
+            {% set show_docs = res.documents if scope == 'documents' else res.documents[:8] %}
+            {% for d in show_docs %}
+              <article class="doc-row {% if d.is_missing %}is-missing{% endif %}">
+                <div class="doc-main">
+                  <div class="doc-head">
+                    <span class="badge {% if d.doc_kind == 'pdf' %}badge-accent{% elif d.doc_kind == 'long_video' %}badge-navy{% elif d.doc_kind == 'word' %}badge-ok{% endif %}">
+                      {% if d.doc_kind == 'pdf' %}PDF
+                      {% elif d.doc_kind == 'excel' %}Excel
+                      {% elif d.doc_kind == 'word' %}Word
+                      {% else %}Video dài · Mở trình phát ngoài{% endif %}
+                    </span>
+                    <a class="doc-title" href="/documents/{{ d.id }}{{ ret_q }}">{{ d.display_title }}</a>
+                    <span class="doc-folder-tag">{{ d.collection_label }}</span>
+                    {% if d.is_missing %}<span class="badge badge-warn">Tạm thiếu</span>{% endif %}
+                  </div>
+                  <div class="field-hint"><span class="mono">{{ d.rel_path }}</span> · {{ d.size_bytes | fmt_size }}</div>
+                </div>
+                <div class="header-actions" style="flex-wrap:wrap;">
+                  {% if d.doc_kind == 'pdf' and not d.is_missing %}
+                    <a class="btn btn-sm btn-primary" href="/documents/{{ d.id }}{{ ret_q }}">Xem nhanh PDF</a>
+                    <button type="button" class="btn btn-sm" data-open-doc="{{ d.id }}">Mở tệp gốc</button>
+                  {% elif d.doc_kind == 'long_video' and not d.is_missing %}
+                    <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ d.id }}">Mở trình phát ngoài</button>
+                    <button type="button" class="btn btn-sm" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+                  {% elif not d.is_missing %}
+                    <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ d.id }}">Mở tệp gốc</button>
+                    <button type="button" class="btn btn-sm" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+                  {% else %}
+                    <a class="btn btn-sm" href="/documents/{{ d.id }}{{ ret_q }}">Xem trạng thái</a>
+                  {% endif %}
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+          {% if scope == 'all' and (res.documents | length) > 8 %}
+            <div style="margin-top:0.75rem;">
+              <a class="btn btn-sm" href="{{ search_url(scope='documents') }}">Xem đủ {{ res.documents | length }} tài liệu →</a>
+            </div>
+          {% endif %}
+        </section>
+      {% elif scope == 'documents' %}
+        <div class="empty-state">
+          <h3>Không có tài liệu nào khớp “{{ q }}”</h3>
+          {% if res.total > 0 %}
+            <p>Còn {{ res.total }} kết quả ở các nhóm khác trong toàn kho.</p>
+            <a class="btn btn-primary" href="{{ search_url(scope='') }}">Xem tất cả kết quả toàn kho</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    {% endmacro %}
+
+    {% macro render_media_block() %}
+      {% if res.media %}
+        <section class="editorial-section" aria-label="Clip và ảnh khớp tìm kiếm">
+          <div class="section-bar">
+            <h2 class="section-kicker-title">Clip &amp; ảnh ({{ res.media | length }})</h2>
+            <a class="field-hint" href="/library?q={{ q | urlencode }}">Mở trong Thư viện ({{ res.media | length }}) →</a>
+          </div>
+          {% set show_media = res.media if scope == 'media' else res.media[:8] %}
+          <div class="media-grid">
+            {% for item in show_media %}
+              <article class="media-card">
+                <a href="/media/{{ item.id }}{{ ret_q }}">
+                  <div class="poster-frame">
+                    {% if has_poster(item) %}
+                      <img
+                        src="{{ poster_url(item) }}"
+                        alt="{{ item.display_title }}"
+                        width="480"
+                        height="300"
+                        loading="lazy"
+                        decoding="async"
+                        style="--poster-focus: {{ poster_focus(item) }};"
+                      >
+                      <span class="media-corner-tag">{{ 'Ảnh' if item.media_type == 'image' else '▶ Clip' }}</span>
+                    {% else %}
+                      <div class="poster-empty {% if item.is_missing %}is-missing{% endif %}">
+                        <span class="poster-empty-icon" aria-hidden="true">{{ '!' if item.is_missing else '▶' }}</span>
+                        <span class="poster-empty-label">{{ 'Tệp tạm thiếu' if item.is_missing else 'Chưa có ảnh bìa' }}</span>
+                      </div>
+                    {% endif %}
+                  </div>
+                </a>
+                <div class="media-card-body">
+                  <h3 class="media-card-title"><a href="/media/{{ item.id }}{{ ret_q }}">{{ item.display_title }}</a></h3>
+                  <div class="media-card-sub">
+                    <span>{{ item.collection_label }}</span>
+                    {% if item.paired_txt_rel_path %}
+                      <span>·</span>
+                      <span style="color:var(--ok-ink);">Có TXT</span>
+                    {% endif %}
+                  </div>
+                  <div class="media-card-actions">
+                    <a class="btn btn-sm" href="/media/{{ item.id }}{{ ret_q }}">Mở xem</a>
+                    <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">Viết bài</a>
+                  </div>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+          {% if scope == 'all' and (res.media | length) > 8 %}
+            <div style="margin-top:0.85rem;">
+              <a class="btn btn-sm" href="{{ search_url(scope='media') }}">Xem tất cả {{ res.media | length }} clip &amp; ảnh →</a>
+            </div>
+          {% endif %}
+        </section>
+      {% elif scope == 'media' %}
+        <div class="empty-state">
+          <h3>Không có clip hoặc ảnh nào khớp “{{ q }}”</h3>
+          {% if res.total > 0 %}
+            <p>Còn {{ res.total }} kết quả ở các nhóm khác trong toàn kho.</p>
+            <a class="btn btn-primary" href="{{ search_url(scope='') }}">Xem tất cả kết quả toàn kho</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    {% endmacro %}
+
+    {# 1. Bài viết (published) #}
+    {% if scope in ('all', 'posts') %}
+      {% if res.posts %}
+        <section class="editorial-section" aria-label="Bài viết Nhật ký khớp tìm kiếm">
+          <div class="section-bar">
+            <h2 class="section-kicker-title">Bài viết Nhật ký ({{ res.posts | length }})</h2>
+            <a class="field-hint" href="/?q={{ q | urlencode }}">Xem trên trang Nhật ký →</a>
+          </div>
+          <div class="journal-grid">
+            {% set show_posts = res.posts if scope == 'posts' else res.posts[:4] %}
+            {% for post in show_posts %}
+              {% set post_has_img = post.cover_media and has_poster(post.cover_media) %}
+              <article class="journal-card {% if not post_has_img %}is-text-only{% endif %}">
+                {% if post_has_img %}
+                  <a href="/posts/{{ post.id }}{{ ret_q }}&return_label={{ ('Tìm: ' ~ q) | urlencode }}">
+                    <div class="poster-frame">
+                      <img src="{{ poster_url(post.cover_media) }}" alt="{{ post.title }}" loading="lazy" decoding="async" style="--poster-focus: {{ poster_focus(post.cover_media) }};">
+                    </div>
+                  </a>
+                {% endif %}
+                <div class="kicker"><span>{{ post.collection_label or 'Nhật ký' }}</span></div>
+                <h3 class="journal-card-title"><a href="/posts/{{ post.id }}{{ ret_q }}&return_label={{ ('Tìm: ' ~ q) | urlencode }}">{{ post.title }}</a></h3>
+                {% if post.summary %}<p class="journal-card-excerpt">{{ post.summary }}</p>{% endif %}
+                <div class="journal-card-foot">
+                  <span>{{ post.media_items | length }} mục</span>
+                  <a class="btn btn-sm" href="/posts/{{ post.id }}{{ ret_q }}&return_label={{ ('Tìm: ' ~ q) | urlencode }}">Đọc bài</a>
+                </div>
+              </article>
+            {% endfor %}
+          </div>
+        </section>
+      {% elif scope == 'posts' %}
+        <div class="empty-state">
+          <h3>Không có bài viết đã đăng nào khớp “{{ q }}”</h3>
+          {% if res.total > 0 %}
+            <p>Còn {{ res.total }} kết quả ở các nhóm khác trong toàn kho.</p>
+            <a class="btn btn-primary" href="{{ search_url(scope='') }}">Xem tất cả kết quả toàn kho</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    {% endif %}
+
+    {# 2 & 3. Order Documents vs Media by strongest title match #}
+    {% if res.docs_first %}
+      {% if scope in ('all', 'documents') %}{{ render_documents_block() }}{% endif %}
+      {% if scope in ('all', 'media') %}{{ render_media_block() }}{% endif %}
+    {% else %}
+      {% if scope in ('all', 'media') %}{{ render_media_block() }}{% endif %}
+      {% if scope in ('all', 'documents') %}{{ render_documents_block() }}{% endif %}
+    {% endif %}
+
+    {# 4. Ghi chú kho (collection_notes) #}
+    {% if scope in ('all', 'notes') %}
+      {% if res.notes %}
+        <section class="editorial-section" aria-label="Ghi chú kho khớp tìm kiếm">
+          <div class="section-bar">
+            <h2 class="section-kicker-title">Ghi chú kho ({{ res.notes | length }})</h2>
+            <a class="field-hint" href="/notes?q={{ q | urlencode }}">Mở mục Ghi chú →</a>
+          </div>
+          <div class="form-stack" style="gap:0.85rem;">
+            {% for n in res.notes %}
+              <article class="collection-note-box">
+                <div class="saved-notes-head" style="margin-bottom:0.5rem;">
+                  <div>
+                    <span class="saved-notes-label">Ghi chú lưu từ tệp · {{ n.collection_label }}</span>
+                    <span class="mono field-hint" style="margin-left:0.5rem;">{{ n.rel_path }}</span>
+                  </div>
+                  <a class="btn btn-sm" href="{{ n.target_url }}">Mở bộ sưu tập →</a>
+                </div>
+                <p class="field-hint" style="margin:0;color:var(--ink-soft);white-space:pre-line;">{{ n.content[:320] }}{% if n.content|length > 320 %}…{% endif %}</p>
+              </article>
+            {% endfor %}
+          </div>
+        </section>
+      {% elif scope == 'notes' %}
+        <div class="empty-state">
+          <h3>Không có ghi chú kho nào khớp “{{ q }}”</h3>
+          {% if res.total > 0 %}
+            <a class="btn btn-primary" href="{{ search_url(scope='') }}">Xem tất cả kết quả toàn kho</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    {% endif %}
+
+    {# Separate clearly labeled notice if any Draft matches (never mixed into published results) #}
+    {% if res.drafts and scope in ('all', 'posts') %}
+      <div class="banner banner-warn">
+        <span>
+          Có <strong>{{ res.drafts | length }} bản nháp</strong> khớp “{{ q }}” (không gộp vào bài Nhật ký đã đăng):
+          {% for dr in res.drafts %}
+            <a href="/posts/{{ dr.id }}" style="font-weight:600;margin-left:0.4rem;">[Nháp] {{ dr.title }}</a>
+          {% endfor %}
+        </span>
+        <a class="btn btn-sm" href="/?status=draft&q={{ q | urlencode }}">Mở mục Nháp →</a>
+      </div>
+    {% endif %}
+
+    {% if res.total == 0 and not res.drafts %}
+      <div class="empty-state">
+        <h3>Không tìm thấy kết quả nào trong toàn kho cho “{{ q }}”</h3>
+        <p>Thử dùng từ khóa ngắn hơn, không dấu hoặc biệt danh thành viên, hoặc bấm <strong>Quét thư mục</strong> ở Thư viện nếu bạn vừa thêm tệp mới.</p>
+        <div class="header-actions" style="justify-content:center;">
+          <a class="btn btn-primary" href="/library">Mở Thư viện</a>
+          <a class="btn" href="/documents">Xem Tài liệu</a>
+        </div>
+      </div>
+    {% endif %}
+  {% endif %}
+{% endblock %}

@@ -37,6 +37,7 @@ from app.services import (
     list_collection_notes,
     relink_missing_media,
     save_post,
+    search_all_vault,
     search_documents,
     search_media,
     search_posts,
@@ -346,6 +347,13 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             if context_dir:
                 context_notes, _ = list_collection_notes(conn, dir_rel=context_dir)
             context_collection_slug = DIR_TO_COLLECTION_SLUG.get(context_dir, "")
+            extra_doc_hits = 0
+            extra_note_hits = 0
+            if q.strip():
+                d_hits, _ = search_documents(conn, q=q, include_long_videos=True)
+                n_hits, _ = list_collection_notes(conn, q=q)
+                extra_doc_hits = len(d_hits)
+                extra_note_hits = len(n_hits)
 
         base_params = {
             "q": q.strip(),
@@ -417,6 +425,41 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 current_library_url=current_library_url,
                 context_notes=context_notes,
                 context_collection_slug=context_collection_slug,
+                extra_doc_hits=extra_doc_hits,
+                extra_note_hits=extra_note_hits,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 2D. TÌM KIẾM CHUNG TOÀN KHO (UNIFIED SEARCH)
+    # ------------------------------------------------------------------
+    @app.get("/search", response_class=HTMLResponse)
+    def search_page(
+        request: Request,
+        q: str = Query(default=""),
+        scope: str = Query(default="all"),
+    ):
+        clean_scope = scope if scope in ("all", "posts", "media", "documents", "notes") else "all"
+        with get_db(cfg.db_path) as conn:
+            results = search_all_vault(conn, q)
+
+        base_params = {"q": q.strip(), "scope": "" if clean_scope == "all" else clean_scope}
+        current_search_url = _build_query_url("/search", base_params)
+
+        def search_url(**overrides: Any) -> str:
+            return _build_query_url("/search", base_params, **overrides)
+
+        return templates.TemplateResponse(
+            request,
+            "search.html",
+            _base_context(
+                request,
+                "search",
+                res=results,
+                q=q.strip(),
+                scope=clean_scope,
+                search_url=search_url,
+                current_search_url=current_search_url,
             ),
         )
 

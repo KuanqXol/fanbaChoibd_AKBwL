@@ -32,13 +32,13 @@
         </a>
       </nav>
 
-      <form class="header-search" action="{% if active_nav == 'library' %}/library{% else %}/{% endif %}" method="get" role="search">
+      <form class="header-search" action="/search" method="get" role="search">
         <input
           type="search"
           name="q"
           value="{{ q|default('') }}"
-          placeholder="Tìm bài, clip, biệt danh… (phím /)"
-          aria-label="Tìm kiếm trong Lụy AKB"
+          placeholder="Tìm toàn kho: bài, clip, PDF, biệt danh… (/)"
+          aria-label="Tìm kiếm toàn kho trong Lụy AKB"
           data-global-search
         >
       </form>
