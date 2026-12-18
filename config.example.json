@@ -1,7 +1,8 @@
 {
-  "source_dir": "D:\\Media\\AKB48",
+  "source_dir": "D:\\gg drive\\6\\My Drive\\lụy AKB",
   "data_dir": "",
   "max_file_bytes": 1073741824,
+  "watch_interval_seconds": 25,
   "host": "127.0.0.1",
   "port": 8000
 }

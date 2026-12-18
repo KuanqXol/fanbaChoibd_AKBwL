@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
@@ -35,6 +36,8 @@ IMAGE_EXTS: dict[str, str] = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".jfif": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
 }
 
 DOCUMENT_EXTS: dict[str, tuple[str, str]] = {
@@ -46,6 +49,31 @@ DOCUMENT_EXTS: dict[str, tuple[str, str]] = {
 }
 
 IGNORED_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
+IGNORED_DIRS = {"$syncfs", ".shortcut-targets-by-id", ".tmp.drivedownload", ".tmp.driveupload"}
+TEMP_EXTS = {".tmp", ".part", ".crdownload", ".download", ".partial", ".opdownload"}
+
+_SCAN_LOCKS_GUARD = threading.Lock()
+_SCAN_LOCKS: dict[str, threading.Lock] = {}
+
+
+def get_scan_lock(db_path: Path) -> threading.Lock:
+    key = str(db_path.resolve())
+    with _SCAN_LOCKS_GUARD:
+        lock = _SCAN_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _SCAN_LOCKS[key] = lock
+        return lock
+
+
+def is_temp_or_system_file(filename: str) -> bool:
+    low = filename.lower()
+    if low in IGNORED_NAMES or filename.startswith("~$") or filename.startswith("."):
+        return True
+    if low.startswith(".goutputstream") or ".goutputstream" in low:
+        return True
+    _, ext = os.path.splitext(low)
+    return ext in TEMP_EXTS
 
 # Known real-vault manual TXT pairing mentioned in project brief
 KNOWN_MANUAL_TXT_PAIRS: list[tuple[str, str]] = [
@@ -74,11 +102,55 @@ class ScanResult:
     collection_notes_count: int = 0
     oversized_count: int = 0
     outside_v1_count: int = 0
+    # Granular per-type discovery counts (GĐ 3B)
+    new_videos: int = 0
+    new_images: int = 0
+    new_docs: int = 0
+    new_excel: int = 0
+    new_pdf: int = 0
+    new_word: int = 0
+    new_long_videos: int = 0
+    new_notes: int = 0
+    updated_docs: int = 0
+    missing_docs: int = 0
+    skipped_temp_count: int = 0
+    unsupported_ext_count: int = 0
+    total_new_all: int = 0
+    change_summary_vi: str = ""
     error: str = ""
     oversized_files: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def format_new_items_vi(res: ScanResult) -> str:
+    """Produce a clear, human-readable Vietnamese breakdown of newly discovered files."""
+    parts: list[str] = []
+    if res.new_videos:
+        parts.append(f"{res.new_videos} video")
+    if res.new_images:
+        parts.append(f"{res.new_images} ảnh")
+    if res.new_docs:
+        sub: list[str] = []
+        if res.new_excel:
+            sub.append(f"{res.new_excel} Excel")
+        if res.new_pdf:
+            sub.append(f"{res.new_pdf} PDF")
+        if res.new_word:
+            sub.append(f"{res.new_word} Word")
+        detail = f" ({', '.join(sub)})" if sub else ""
+        parts.append(f"{res.new_docs} tài liệu{detail}")
+    if res.new_long_videos:
+        parts.append(f"{res.new_long_videos} video dài")
+    if res.new_notes:
+        parts.append(f"{res.new_notes} ghi chú kho")
+
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return f"Có {parts[0]} mới"
+    return f"Có {', '.join(parts[:-1])} và {parts[-1]} mới"
 
 
 def _read_txt_safely(path: Path) -> str:
@@ -131,11 +203,17 @@ def _recompute_media_search_text(
     )
 
 
-def scan_library(config: AppConfig) -> ScanResult:
+def scan_library(config: AppConfig, *, trigger: str = "manual") -> ScanResult:
     """
-    Read-only, idempotent scan of the configured source directory into SQLite.
+    Read-only, idempotent, mutex-protected scan of the configured source directory into SQLite.
     Never writes to source_dir and never reads content of oversized files (> max_file_bytes).
     """
+    lock = get_scan_lock(config.db_path)
+    with lock:
+        return _scan_library_locked(config, trigger=trigger)
+
+
+def _scan_library_locked(config: AppConfig, *, trigger: str = "manual") -> ScanResult:
     t0 = time.perf_counter()
     started_at = utc_now_iso()
     source_dir = config.source_dir
@@ -161,17 +239,22 @@ def scan_library(config: AppConfig) -> ScanResult:
     discovered_txts_by_rel: dict[str, dict] = {}
     discovered_collection_notes: dict[str, dict] = {}
     discovered_skipped: dict[str, dict] = {}
+    skipped_temp_count = 0
+    unsupported_ext_count = 0
 
     try:
         for dirpath, dirnames, filenames in os.walk(source_dir):
-            # Ignore hidden/system directories
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            # Ignore hidden/system/Drive staging directories
+            dirnames[:] = sorted(
+                d for d in dirnames if not d.startswith(".") and d.lower() not in IGNORED_DIRS
+            )
             current_dir = Path(dirpath)
             dir_rel = "" if current_dir == source_dir else _to_rel_posix(current_dir, source_dir)
 
             for fn in sorted(filenames):
-                low_name = fn.lower()
-                if low_name in IGNORED_NAMES or fn.startswith("~$") or fn.startswith("."):
+                if is_temp_or_system_file(fn):
+                    if fn.lower() not in IGNORED_NAMES:
+                        skipped_temp_count += 1
                     continue
 
                 full_path = current_dir / fn
@@ -269,11 +352,12 @@ def scan_library(config: AppConfig) -> ScanResult:
                         "reason": "outside_v1",
                     }
                 else:
+                    unsupported_ext_count += 1
                     discovered_skipped[rel_path] = {
                         "rel_path": rel_path,
                         "filename": fn,
                         "size_bytes": size_bytes,
-                        "reason": "outside_v1",
+                        "reason": "unsupported_ext",
                     }
     except OSError as exc:
         err_msg = f"Lỗi khi đọc thư mục nguồn: {exc}"
@@ -303,9 +387,18 @@ def scan_library(config: AppConfig) -> ScanResult:
 
     now_iso = utc_now_iso()
     new_count = 0
+    new_videos = 0
+    new_images = 0
     updated_count = 0
     unchanged_count = 0
     txt_matched_count = 0
+    new_docs = 0
+    new_excel = 0
+    new_pdf = 0
+    new_word = 0
+    new_long_videos = 0
+    updated_docs = 0
+    new_notes = 0
 
     with get_db(config.db_path) as conn:
         prev_seq = int(_get_setting(conn, "scan_seq", "0") or "0")
@@ -420,6 +513,10 @@ def scan_library(config: AppConfig) -> ScanResult:
                     "collection_label": m["collection_label"],
                 }
                 new_count += 1
+                if m["media_type"] == "video":
+                    new_videos += 1
+                else:
+                    new_images += 1
             else:
                 # Check if anything actually changed (metadata, missing flag, or TXT)
                 media_changed = (
@@ -562,8 +659,14 @@ def scan_library(config: AppConfig) -> ScanResult:
         missing_count = conn.execute("SELECT COUNT(*) FROM media WHERE is_missing = 1").fetchone()[0]
 
         # Upsert collection_notes (`1 - note.txt`)
+        existing_note_paths = {
+            r["rel_path"]
+            for r in conn.execute("SELECT rel_path FROM collection_notes").fetchall()
+        }
         conn.execute("UPDATE collection_notes SET is_missing = 1")
         for rel_path, ninfo in discovered_collection_notes.items():
+            if rel_path not in existing_note_paths:
+                new_notes += 1
             existing_note = conn.execute(
                 "SELECT mtime_ns, content FROM collection_notes WHERE rel_path = ?",
                 (rel_path,),
@@ -595,7 +698,29 @@ def scan_library(config: AppConfig) -> ScanResult:
             )
 
         # Upsert indexed documents & long videos (PDF, Excel, Word, long_video)
+        existing_docs_map = {
+            r["rel_path"]: dict(r)
+            for r in conn.execute("SELECT rel_path, size_bytes, mtime_ns, is_missing FROM documents").fetchall()
+        }
         for rel_path, d in discovered_docs.items():
+            prev_doc = existing_docs_map.get(rel_path)
+            if prev_doc is None:
+                if d["doc_kind"] == "long_video":
+                    new_long_videos += 1
+                else:
+                    new_docs += 1
+                    if d["doc_kind"] == "excel":
+                        new_excel += 1
+                    elif d["doc_kind"] == "pdf":
+                        new_pdf += 1
+                    elif d["doc_kind"] == "word":
+                        new_word += 1
+            elif (
+                prev_doc["size_bytes"] != d["size_bytes"]
+                or prev_doc["mtime_ns"] != d["mtime_ns"]
+                or prev_doc["is_missing"] != 0
+            ):
+                updated_docs += 1
             kind_tokens = {
                 "pdf": "pdf tab nhac tai lieu",
                 "excel": "excel xlsx bang tinh tai lieu",
@@ -658,6 +783,7 @@ def scan_library(config: AppConfig) -> ScanResult:
             "UPDATE documents SET is_missing = 1 WHERE last_seen_scan < ?",
             (scan_seq,),
         )
+        missing_docs = conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 1").fetchone()[0]
 
         # Refresh skipped_files table
         conn.execute("DELETE FROM skipped_files")
@@ -691,6 +817,7 @@ def scan_library(config: AppConfig) -> ScanResult:
 
         finished_at = utc_now_iso()
         duration_ms = int((time.perf_counter() - t0) * 1000)
+        total_new_all = new_videos + new_images + new_docs + new_long_videos + new_notes
 
         res = ScanResult(
             ok=True,
@@ -709,12 +836,60 @@ def scan_library(config: AppConfig) -> ScanResult:
             collection_notes_count=coll_notes_count,
             oversized_count=len(oversized_list),
             outside_v1_count=outside_v1_count,
+            new_videos=new_videos,
+            new_images=new_images,
+            new_docs=new_docs,
+            new_excel=new_excel,
+            new_pdf=new_pdf,
+            new_word=new_word,
+            new_long_videos=new_long_videos,
+            new_notes=new_notes,
+            updated_docs=updated_docs,
+            missing_docs=missing_docs,
+            skipped_temp_count=skipped_temp_count,
+            unsupported_ext_count=unsupported_ext_count,
+            total_new_all=total_new_all,
             error="",
             oversized_files=oversized_list,
         )
+        res.change_summary_vi = format_new_items_vi(res)
         _set_setting(conn, "last_scan_summary", json.dumps(res.to_dict(), ensure_ascii=False))
         _set_setting(conn, "last_scan_error", "")
         _set_setting(conn, "last_scan_attempt_at", finished_at)
+
+        # Record a non-intrusive change event when new files appear after initial seeding
+        if total_new_all > 0 and scan_seq > 1:
+            prev_ev_id = int(_get_setting(conn, "last_change_event_id", "0") or "0")
+            new_ev_id = prev_ev_id + 1
+            links: list[dict[str, str]] = []
+            if new_videos or new_images:
+                links.append({"label": "Xem Khoảnh khắc mới", "url": "/library?only_new=1"})
+            if new_excel:
+                links.append({"label": "Mở mục Excel", "url": "/excel"})
+            if new_pdf or new_word or new_long_videos:
+                links.append({"label": "Mở Tài liệu", "url": "/documents"})
+            if new_notes:
+                links.append({"label": "Xem Ghi chú kho", "url": "/notes"})
+            ev_payload = {
+                "event_id": new_ev_id,
+                "scan_seq": scan_seq,
+                "trigger": trigger,
+                "detected_at": finished_at,
+                "summary": res.change_summary_vi,
+                "total_new_all": total_new_all,
+                "new_videos": new_videos,
+                "new_images": new_images,
+                "new_docs": new_docs,
+                "new_excel": new_excel,
+                "new_pdf": new_pdf,
+                "new_word": new_word,
+                "new_long_videos": new_long_videos,
+                "new_notes": new_notes,
+                "links": links,
+            }
+            _set_setting(conn, "last_change_event_id", str(new_ev_id))
+            _set_setting(conn, "last_change_event", json.dumps(ev_payload, ensure_ascii=False))
+
         return res
 
 

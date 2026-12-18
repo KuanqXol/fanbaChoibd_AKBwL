@@ -21,6 +21,7 @@ from app.db import create_sqlite_backup, get_db, init_db
 from app.excel_preview import ensure_excel_preview
 from app.scanner import list_all_txt_files_in_source, scan_library
 from app.seed import seed_initial_posts
+from app.watcher import VaultWatcher
 from app.services import (
     COLLECTION_DEFS,
     DIR_TO_COLLECTION_SLUG,
@@ -131,7 +132,11 @@ def _ensure_image_poster(config: AppConfig, media_row: dict[str, Any]) -> Path |
         return None
 
 
-def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> FastAPI:
+def create_app(
+    config: AppConfig | None = None,
+    auto_init_scan: bool = True,
+    enable_watcher: bool | None = None,
+) -> FastAPI:
     cfg = config or load_config()
     cfg.ensure_data_dirs()
     init_db(cfg.db_path, posters_dir=cfg.posters_dir)
@@ -140,19 +145,35 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
     async def lifespan(_app: FastAPI):
         cfg.ensure_data_dirs()
         init_db(cfg.db_path, posters_dir=cfg.posters_dir)
-        if auto_init_scan:
+        watcher: VaultWatcher | None = None
+        if auto_init_scan and cfg.source_dir.exists():
+            # Always scan on startup even when DB already has records so offline additions appear right away
+            scan_library(cfg, trigger="startup")
             with get_db(cfg.db_path) as conn:
-                media_cnt = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
                 post_cnt = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
-            if media_cnt == 0 and cfg.source_dir.exists():
-                scan_library(cfg)
                 if post_cnt == 0:
-                    with get_db(cfg.db_path) as conn:
-                        seed_initial_posts(conn)
-        yield
+                    seed_initial_posts(conn)
+        should_watch = (
+            enable_watcher
+            if enable_watcher is not None
+            else bool(auto_init_scan and cfg.watch_interval_seconds > 0)
+        )
+        if should_watch and cfg.watch_interval_seconds > 0:
+            watcher = VaultWatcher(cfg)
+            _app.state.watcher = watcher
+            watcher.start()
+        else:
+            _app.state.watcher = None
+        try:
+            yield
+        finally:
+            if watcher is not None:
+                watcher.stop()
+                _app.state.watcher = None
 
     app = FastAPI(title="Lụy AKB — Nhật ký cá nhân", lifespan=lifespan)
     app.state.config = cfg
+    app.state.watcher = None
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -204,6 +225,19 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "long_videos": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind = 'long_video'").fetchone()[0],
                 "notes": conn.execute("SELECT COUNT(*) FROM collection_notes WHERE is_missing = 0").fetchone()[0],
             }
+            ev_id_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'last_change_event_id'"
+            ).fetchone()
+            ev_json_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'last_change_event'"
+            ).fetchone()
+            current_change_event_id = int(ev_id_row["value"]) if ev_id_row and str(ev_id_row["value"]).isdigit() else 0
+            latest_change_event = None
+            if ev_json_row and ev_json_row["value"]:
+                try:
+                    latest_change_event = json.loads(ev_json_row["value"])
+                except Exception:
+                    latest_change_event = None
         ctx = {
             "request": request,
             "active_nav": active_nav,
@@ -211,6 +245,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             "last_scan": last_scan,
             "last_scan_error": last_error,
             "nav_counts": counts,
+            "watch_interval_seconds": cfg.watch_interval_seconds,
+            "current_change_event_id": current_change_event_id,
+            "latest_change_event": latest_change_event,
             "flash": request.query_params.get("msg", ""),
             "flash_kind": request.query_params.get("kind", "info"),
         }
@@ -985,6 +1022,12 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                     "SELECT * FROM skipped_files WHERE reason = 'outside_v1' ORDER BY rel_path ASC"
                 ).fetchall()
             ]
+            unsupported_files = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM skipped_files WHERE reason = 'unsupported_ext' ORDER BY rel_path ASC"
+                ).fetchall()
+            ]
             collection_notes = [
                 dict(r)
                 for r in conn.execute(
@@ -1027,6 +1070,8 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "settings",
                 oversized=oversized,
                 outside_v1=outside_v1,
+                unsupported_files=unsupported_files,
+                watcher_active=bool(app.state.watcher is not None and cfg.watch_interval_seconds > 0),
                 collection_notes=collection_notes,
                 manual_links=manual_links,
                 aliases=aliases,
@@ -1048,7 +1093,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         request: Request,
         next_url: str = Form(default="/library"),
     ):
-        res = scan_library(cfg)
+        res = scan_library(cfg, trigger="manual")
+        if res.ok and getattr(app.state, "watcher", None) is not None:
+            app.state.watcher.prime_baseline()
         accept = request.headers.get("accept", "")
         if "application/json" in accept:
             return JSONResponse(res.to_dict(), status_code=200 if res.ok else 503)
@@ -1056,14 +1103,58 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         safe_next = next_url if next_url.startswith("/") else "/library"
         sep = "&" if "?" in safe_next else "?"
         if res.ok:
-            msg = (
-                f"Đã quét xong ({res.duration_ms} ms): {res.total_media} mục khả dụng "
-                f"(+{res.new_count} mới, {res.updated_count} cập nhật, "
-                f"{res.missing_count} tạm thiếu, {res.oversized_count} vượt ngưỡng 1 GB)."
-            )
+            extra_parts: list[str] = []
+            updates_total = res.updated_count + res.updated_docs
+            missing_total = res.missing_count + res.missing_docs
+            if updates_total > 0:
+                extra_parts.append(f"{updates_total} cập nhật")
+            if missing_total > 0:
+                extra_parts.append(f"{missing_total} tạm thiếu")
+            if res.oversized_count > 0:
+                extra_parts.append(f"{res.oversized_count} video dài")
+            if res.unsupported_ext_count > 0:
+                extra_parts.append(f"{res.unsupported_ext_count} định dạng chưa hỗ trợ")
+            suffix = f" ({', '.join(extra_parts)})" if extra_parts else ""
+            if res.total_new_all > 0:
+                msg = f"Đã quét xong ({res.duration_ms} ms): {res.change_summary_vi}{suffix}."
+            else:
+                msg = (
+                    f"Đã quét xong ({res.duration_ms} ms): chưa có tệp mới · "
+                    f"{res.total_media} media khả dụng{suffix}."
+                )
             return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=ok", status_code=303)
         msg = f"Quét thất bại (giữ nguyên danh mục cũ): {res.error}"
         return RedirectResponse(f"{safe_next}{sep}msg={quote(msg)}&kind=error", status_code=303)
+
+    @app.get("/api/changes")
+    def api_changes(since: int = Query(default=0, ge=0)):
+        with get_db(cfg.db_path) as conn:
+            ev_id_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'last_change_event_id'"
+            ).fetchone()
+            ev_json_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'last_change_event'"
+            ).fetchone()
+            err_row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = 'last_scan_error'"
+            ).fetchone()
+        ev_id = int(ev_id_row["value"]) if ev_id_row and str(ev_id_row["value"]).isdigit() else 0
+        event = None
+        if ev_json_row and ev_json_row["value"]:
+            try:
+                event = json.loads(ev_json_row["value"])
+            except Exception:
+                event = None
+        scan_error = (err_row["value"] or "").strip() if err_row else ""
+        return JSONResponse(
+            {
+                "event_id": ev_id,
+                "has_new": bool(ev_id > since and event is not None),
+                "event": event if ev_id > since else None,
+                "scan_error": scan_error,
+                "watch_interval_seconds": cfg.watch_interval_seconds,
+            }
+        )
 
     @app.post("/posts/save")
     async def save_post_route(request: Request):

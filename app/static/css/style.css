@@ -1635,6 +1635,43 @@ img, video {
   border-top: 1px dashed var(--border);
 }
 
+.banner-live {
+  background: var(--surface-elevated);
+  border: 1px solid var(--navy);
+  border-left: 4px solid var(--accent);
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  box-shadow: var(--shadow-sm);
+}
+.live-change-text {
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.live-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.live-change-dismiss {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0.3rem 0.52rem;
+}
+.live-change-dismiss:hover {
+  color: var(--ink);
+  border-color: var(--ink-muted);
+}
+
 .hidden {
   display: none !important;
 }

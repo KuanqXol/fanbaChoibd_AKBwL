@@ -10,6 +10,7 @@ DEFAULT_SOURCE_DIR = Path.home() / "AKB48"
 DEFAULT_MAX_FILE_BYTES = 1024 * 1024 * 1024  # 1 GiB
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
+DEFAULT_WATCH_INTERVAL_SECONDS = 25
 
 
 def _default_data_dir() -> Path:
@@ -26,6 +27,7 @@ class AppConfig:
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
+    watch_interval_seconds: int = DEFAULT_WATCH_INTERVAL_SECONDS
     config_file: Path | None = None
 
     @property
@@ -59,6 +61,7 @@ def load_config(
     source_dir: str | Path | None = None,
     data_dir: str | Path | None = None,
     max_file_bytes: int | None = None,
+    watch_interval_seconds: int | None = None,
     config_path: str | Path | None = None,
 ) -> AppConfig:
     """Load configuration with precedence: explicit args > env vars > config.local.json > defaults."""
@@ -99,11 +102,21 @@ def load_config(
     host = os.environ.get("LUY_AKB_HOST") or file_data.get("host") or DEFAULT_HOST
     port = int(os.environ.get("LUY_AKB_PORT") or file_data.get("port") or DEFAULT_PORT)
 
+    if watch_interval_seconds is not None:
+        resolved_watch = max(0, int(watch_interval_seconds))
+    elif os.environ.get("LUY_AKB_WATCH_INTERVAL") is not None:
+        resolved_watch = max(0, int(os.environ["LUY_AKB_WATCH_INTERVAL"]))
+    elif "watch_interval_seconds" in file_data and file_data["watch_interval_seconds"] is not None:
+        resolved_watch = max(0, int(file_data["watch_interval_seconds"]))
+    else:
+        resolved_watch = DEFAULT_WATCH_INTERVAL_SECONDS
+
     return AppConfig(
         source_dir=Path(raw_source),
         data_dir=Path(raw_data),
         max_file_bytes=resolved_max,
         host=host,
         port=port,
+        watch_interval_seconds=resolved_watch,
         config_file=used_cfg_file,
     )

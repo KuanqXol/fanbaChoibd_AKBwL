@@ -1,6 +1,6 @@
-# Lụy AKB — Nhật ký & kho lưu niệm AKB48 cá nhân (V1)
+# Lụy AKB — Nhật ký & kho lưu niệm AKB48 cá nhân
 
-Blog cá nhân chạy cục bộ trên Windows (`127.0.0.1`) bằng **FastAPI + Jinja2 + SQLite**, đọc và phát trực tiếp clip/ảnh từ thư mục Google Drive đã đồng bộ trên máy (chế độ **chỉ đọc**). Mọi bài viết, ghi chú biên tập, thẻ, mục yêu thích và liên kết ghép tay được lưu riêng trong SQLite nằm ngoài thư mục đồng bộ.
+Blog cá nhân chạy cục bộ trên Windows (`127.0.0.1`) bằng **FastAPI + Jinja2 + SQLite**, đọc và phát trực tiếp clip/ảnh/tài liệu từ thư mục Google Drive đã đồng bộ trên máy (chế độ **chỉ đọc**). Mọi bài viết, ghi chú biên tập, thẻ, mục yêu thích và liên kết ghép tay được lưu riêng trong SQLite nằm ngoài thư mục đồng bộ.
 
 ---
 
@@ -45,12 +45,15 @@ Hoặc chạy trực tiếp bằng uvicorn:
 
 - **Kho media nguồn (chỉ đọc):** lấy từ `source_dir` trong cấu hình local, mặc định là thư mục `AKB48` trong thư mục người dùng.
 - **Thư mục dữ liệu riêng của ứng dụng:** mặc định `%LOCALAPPDATA%\LuyAKB` (ví dụ `C:\Users\<tên>\AppData\Local\LuyAKB`)
-  - `luy_akb.db` — cơ sở dữ liệu SQLite (bài viết, danh mục, biệt danh, yêu thích, ghép tay, metadata nguồn/phiên bản/căn khung poster).
+  - `luy_akb.db` — cơ sở dữ liệu SQLite (bài viết, danh mục media/tài liệu/ghi chú, biệt danh, yêu thích, ghép tay, trạng thái ảnh bìa).
   - `cache\posters\` — ảnh xem trước cho ảnh và clip (có thể xóa và tạo lại; ảnh chọn thủ công qua **Đặt khung hình làm ảnh bìa** luôn được ưu tiên giữ khi quét lại và không bị tự động ghi đè).
+  - `cache\excel_previews\` — ảnh xem trước cho từng workbook `.xlsx/.xls`, tách riêng với poster video và tự làm mới theo `mtime`/`size` khi tệp Excel thay đổi.
   - `backups\` — các bản sao lưu SQLite tạo bằng SQLite Online Backup API.
-- **Ngưỡng lọc tệp lớn mặc định:** `1 GiB` (`1073741824` bytes). Các tệp vượt ngưỡng chỉ được ghi nhận tên và dung lượng, không đọc nội dung và không đưa vào thư viện phát V1.
+- **Định dạng nhận diện:** Video `.mp4` · Ảnh `.jpg`, `.jpeg`, `.jfif`, `.png`, `.webp` · Tài liệu `.xlsx`, `.xls`, `.pdf`, `.docx`, `.doc` · Ghi chú `.txt`. Các tệp tạm (`~$*`, `.tmp`, `.part`, `.crdownload`) bị bỏ qua an toàn; các định dạng chưa hỗ trợ được liệt kê riêng trong **Kho & Sao lưu**.
+- **Ngưỡng lọc tệp lớn mặc định:** `1 GiB` (`1073741824` bytes). Các tệp vượt ngưỡng được ghi nhận là **Video dài** (không đọc nội dung, mở trực tiếp bằng trình phát ngoài trên Windows).
+- **Tự nhận tệp mới:** Khi mở ứng dụng, app luôn quét kiểm tra tệp mới ngay cả khi SQLite đã có dữ liệu. Trong lúc ứng dụng đang chạy, bộ theo dõi nhẹ định kỳ kiểm tra kho nguồn mặc định mỗi **25 giây** (chờ tệp ghi ổn định trước khi nhập), rồi hiện thông báo gọn theo từng loại (video / ảnh / tài liệu) mà không làm gián đoạn việc đọc, xem clip hay soạn bài.
 
-### Đổi thư mục nguồn hoặc ngưỡng dung lượng
+### Đổi thư mục nguồn, ngưỡng dung lượng hoặc chu kỳ tự theo dõi
 
 Sao chép `config.example.json` thành `config.local.json` (tệp này đã có trong `.gitignore`, không bị đưa lên Git) và chỉnh giá trị:
 
@@ -60,11 +63,12 @@ Sao chép `config.example.json` thành `config.local.json` (tệp này đã có 
   "data_dir": "",
   "max_file_bytes": 1073741824,
   "host": "127.0.0.1",
-  "port": 8000
+  "port": 8000,
+  "watch_interval_seconds": 25
 }
 ```
 
-Hoặc truyền qua biến môi trường PowerShell trước khi chạy (`LUY_AKB_SOURCE_DIR`, `LUY_AKB_DATA_DIR`, `LUY_AKB_MAX_FILE_BYTES`, `LUY_AKB_PORT`).
+Hoặc truyền qua biến môi trường PowerShell trước khi chạy (`LUY_AKB_SOURCE_DIR`, `LUY_AKB_DATA_DIR`, `LUY_AKB_MAX_FILE_BYTES`, `LUY_AKB_PORT`, `LUY_AKB_WATCH_INTERVAL`). Đặt `"watch_interval_seconds": 0` (hoặc `LUY_AKB_WATCH_INTERVAL=0`) để tắt kiểm tra định kỳ khi chỉ muốn dùng nút **Quét thư mục ngay**.
 
 ---
 
@@ -92,7 +96,9 @@ Bộ test dùng thư mục fixture tổng hợp (`tmp_path`), hoàn toàn không
 
 ## 6. Quy trình dùng nhanh hằng ngày
 
-1. Lưu clip `.mp4`, ảnh `.jpg/.jfif` hoặc tệp `.txt` cùng tên trong thư mục media đã cấu hình.
-2. Trên web, bấm **Quét thư mục** (ở trang chủ hoặc Thư viện).
-3. Mở clip mới để xem trực tiếp, sửa tiêu đề hiển thị / lưu yêu thích, hoặc bấm **Tạo bài từ mục này** → viết vài dòng → bấm **Đưa lên nhật ký**.
-4. Nhấn phím `/` ở bất kỳ trang nào để nhảy nhanh vào ô tìm kiếm (hỗ trợ tiếng Việt không dấu kể cả `đ → d` và từ điển biệt danh như `anh Nam`, `Takamina`, `Du Côn`, `Mayuyu`, `dì Tuyết`…).
+1. Lưu clip `.mp4`, ảnh (`.jpg/.jfif/.png/.webp`), workbook `.xlsx`, tài liệu `.pdf/.docx` hoặc `.txt` cùng tên vào thư mục nguồn.
+2. App sẽ tự nhận tệp mới sau khoảng **25 giây** (hoặc khi mở lại app) và hiện thông báo gọn theo từng loại cùng lối mở nhanh; bạn vẫn có thể bấm **Quét thư mục ngay** bất cứ lúc nào.
+3. Trong **Thư viện**, dùng thanh tiến độ ảnh bìa để bấm **Tạo ảnh bìa còn thiếu** (theo lô 20 hoặc chạy hết), thử lại clip lỗi, hoặc mở clip để chọn khung hình thủ công.
+4. Vào mục **Excel** trong Thư viện (`/excel`) để duyệt các workbook bằng ảnh xem trước bảng và mở trực tiếp bằng Excel trên Windows.
+5. Mở clip mới để xem trực tiếp, sửa tiêu đề hiển thị / lưu yêu thích, hoặc bấm **Tạo bài từ mục này** → viết vài dòng → bấm **Đưa lên nhật ký**.
+6. Nhấn phím `/` ở bất kỳ trang nào để nhảy nhanh vào ô tìm kiếm toàn kho (bài viết, clip & ảnh, tài liệu Excel/PDF/Word và ghi chú; hỗ trợ tiếng Việt không dấu kể cả `đ → d` và từ điển biệt danh như `anh Nam`, `Takamina`, `Du Côn`, `Mayuyu`, `dì Tuyết`…).

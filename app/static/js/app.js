@@ -750,4 +750,88 @@
       });
     }
   }
+
+  // 7. Gentle non-intrusive live Drive change notifications
+  const liveBanner = document.querySelector("[data-live-changes-banner]");
+  const watchIntervalSec = parseInt(document.body.dataset.watchInterval || "0", 10);
+  let lastSeenChangeId = parseInt(document.body.dataset.initialChangeId || "0", 10);
+  const startupChangeId = parseInt(document.body.dataset.startupChangeId || "0", 10);
+
+  function getDismissedChangeId() {
+    try {
+      return parseInt(window.sessionStorage.getItem("luy_dismissed_change_id") || "0", 10) || 0;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  function setDismissedChangeId(id) {
+    try {
+      window.sessionStorage.setItem("luy_dismissed_change_id", String(id));
+    } catch (_e) {
+      // ignore storage restrictions
+    }
+  }
+
+  function renderLiveChangeBanner(ev, prefixText) {
+    if (!liveBanner || !ev || !ev.summary) return;
+    if (ev.event_id <= getDismissedChangeId()) return;
+
+    const linksHtml = (ev.links || [])
+      .map(function (lk) {
+        return '<a class="btn btn-sm btn-primary" href="' + escapeHtml(lk.url) + '" data-live-jump="' + ev.event_id + '">' + escapeHtml(lk.label) + "</a>";
+      })
+      .join(" ");
+
+    liveBanner.innerHTML =
+      '<div class="live-change-text"><strong>' + escapeHtml(prefixText) + "</strong> " + escapeHtml(ev.summary) + "</div>" +
+      '<div class="live-change-actions">' +
+        linksHtml +
+        '<button type="button" class="live-change-dismiss" aria-label="Đóng thông báo" title="Đóng thông báo" data-live-dismiss="' + ev.event_id + '">✕</button>' +
+      "</div>";
+    liveBanner.classList.remove("hidden");
+
+    const dismissBtn = liveBanner.querySelector("[data-live-dismiss]");
+    if (dismissBtn) {
+      dismissBtn.addEventListener("click", function () {
+        setDismissedChangeId(ev.event_id);
+        liveBanner.classList.add("hidden");
+      });
+    }
+    liveBanner.querySelectorAll("[data-live-jump]").forEach(function (a) {
+      a.addEventListener("click", function () {
+        setDismissedChangeId(ev.event_id);
+      });
+    });
+  }
+
+  if (liveBanner && startupChangeId > 0 && startupChangeId > getDismissedChangeId()) {
+    fetch("/api/changes?since=" + Math.max(0, startupChangeId - 1))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data && data.has_new && data.event) {
+          renderLiveChangeBanner(data.event, "Vừa phát hiện khi mở ứng dụng:");
+        }
+      })
+      .catch(function () {});
+  }
+
+  if (liveBanner && watchIntervalSec > 0) {
+    const pollMs = Math.max(5, watchIntervalSec) * 1000;
+    window.setInterval(function () {
+      if (document.hidden) return;
+      fetch("/api/changes?since=" + lastSeenChangeId)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          if (data.event_id && data.event_id > lastSeenChangeId) {
+            lastSeenChangeId = data.event_id;
+          }
+          if (data.has_new && data.event) {
+            renderLiveChangeBanner(data.event, "Kho Drive vừa có tệp mới:");
+          }
+        })
+        .catch(function () {});
+    }, pollMs);
+  }
 })();

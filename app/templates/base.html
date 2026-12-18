@@ -9,7 +9,11 @@
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Lora:ital,wght@0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
-<body>
+<body
+  data-watch-interval="{{ watch_interval_seconds | default(0) }}"
+  data-initial-change-id="{{ current_change_event_id | default(0) }}"
+  {% if latest_change_event and latest_change_event.trigger == 'startup' %}data-startup-change-id="{{ latest_change_event.event_id }}"{% endif %}
+>
   <a class="skip-link" href="#main-content">Chuyển tới nội dung chính</a>
 
   <header class="site-header">
@@ -55,6 +59,8 @@
         <span>{{ flash }}</span>
       </div>
     {% endif %}
+
+    <div class="banner banner-live hidden" data-live-changes-banner role="status" aria-live="polite"></div>
 
     {% if last_scan_error %}
       <div class="banner banner-error" role="alert">

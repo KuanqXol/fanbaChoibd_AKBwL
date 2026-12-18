@@ -70,8 +70,29 @@
               <td class="mono">{{ config.posters_dir }}</td>
             </tr>
             <tr>
+              <th>Thư mục cache xem trước Excel</th>
+              <td class="mono">{{ config.excel_previews_dir }}</td>
+            </tr>
+            <tr>
               <th>Thư mục sao lưu</th>
               <td class="mono">{{ config.backups_dir }}</td>
+            </tr>
+            <tr>
+              <th>Tự nhận tệp mới</th>
+              <td>
+                {% if config.watch_interval_seconds > 0 %}
+                  <span class="badge badge-ok">Đang bật</span> · kiểm tra nhẹ mỗi <strong>{{ config.watch_interval_seconds }} giây</strong> (và tự quét khi mở app)
+                {% else %}
+                  <span class="badge">Đã tắt</span> · chỉ quét khi mở app hoặc bấm Quét thủ công
+                {% endif %}
+                <div class="field-hint" style="margin-top:0.2rem;">Đổi qua <span class="mono">watch_interval_seconds</span> trong <span class="mono">config.local.json</span> hoặc biến <span class="mono">LUY_AKB_WATCH_INTERVAL</span> (đặt <span class="mono">0</span> để tắt).</div>
+              </td>
+            </tr>
+            <tr>
+              <th>Định dạng hỗ trợ</th>
+              <td>
+                Video <span class="mono">.mp4</span> · Ảnh <span class="mono">.jpg .jpeg .jfif .png .webp</span> · Tài liệu <span class="mono">.xlsx .xls .pdf .docx .doc</span> · Ghi chú <span class="mono">.txt</span>
+              </td>
             </tr>
             <tr>
               <th>Ngưỡng lọc file lớn</th>
@@ -87,9 +108,28 @@
           <table class="data-table">
             <tbody>
               <tr><th>Tổng media khả dụng</th><td><strong>{{ last_scan.total_media }}</strong> ({{ last_scan.video_count }} video MP4, {{ last_scan.image_count }} ảnh)</td></tr>
-              <tr><th>Chi tiết lần quét</th><td>+{{ last_scan.new_count }} mới · {{ last_scan.updated_count }} cập nhật · {{ last_scan.unchanged_count }} giữ nguyên · {{ last_scan.missing_count }} tạm thiếu</td></tr>
+              <tr>
+                <th>Chi tiết lần quét</th>
+                <td>
+                  {% if last_scan.change_summary_vi %}
+                    <strong>{{ last_scan.change_summary_vi }}</strong> ·
+                  {% else %}
+                    +{{ last_scan.new_count }} mới ·
+                  {% endif %}
+                  {{ last_scan.updated_count + (last_scan.updated_docs | default(0)) }} cập nhật ·
+                  {{ last_scan.unchanged_count }} giữ nguyên ·
+                  {{ last_scan.missing_count + (last_scan.missing_docs | default(0)) }} tạm thiếu
+                </td>
+              </tr>
               <tr><th>Ghép TXT</th><td>{{ last_scan.txt_matched_count }} tệp TXT ghép với media · {{ last_scan.collection_notes_count }} ghi chú cấp thư mục (<span class="mono">1 - note.txt</span>)</td></tr>
-              <tr><th>Tệp bỏ qua</th><td>{{ last_scan.oversized_count }} tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} · {{ last_scan.outside_v1_count }} tệp ngoài phạm vi V1</td></tr>
+              <tr>
+                <th>Tệp bỏ qua / phân loại thêm</th>
+                <td>
+                  {{ last_scan.oversized_count }} video dài (&gt; {{ config.max_file_bytes | fmt_size }}) ·
+                  {{ last_scan.unsupported_ext_count | default(0) }} định dạng chưa hỗ trợ ·
+                  {{ last_scan.skipped_temp_count | default(0) }} tệp tạm/hệ thống
+                </td>
+              </tr>
               <tr><th>Thời gian quét</th><td>{{ last_scan.duration_ms }} ms · {{ last_scan.finished_at }}</td></tr>
             </tbody>
           </table>
@@ -108,6 +148,27 @@
               {% for f in oversized %}
                 <tr>
                   <td class="mono">{{ f.rel_path }}</td>
+                  <td>{{ f.size_bytes | fmt_size }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+
+      {% if unsupported_files %}
+        <div class="panel-card">
+          <h2>Tệp định dạng chưa hỗ trợ ({{ unsupported_files | length }})</h2>
+          <p class="field-hint" style="margin:0 0 0.75rem;">
+            Các tệp dưới đây không thuộc định dạng ảnh, video, tài liệu hoặc ghi chú hiện được đọc nên không hiển thị trong Thư viện.
+          </p>
+          <table class="data-table">
+            <thead><tr><th>Đường dẫn</th><th>Định dạng</th><th>Kích thước</th></tr></thead>
+            <tbody>
+              {% for f in unsupported_files %}
+                <tr>
+                  <td class="mono">{{ f.rel_path }}</td>
+                  <td><span class="badge">{{ f.ext or '(không đuôi)' }}</span></td>
                   <td>{{ f.size_bytes | fmt_size }}</td>
                 </tr>
               {% endfor %}
