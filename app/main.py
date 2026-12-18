@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -22,14 +23,18 @@ from app.seed import seed_initial_posts
 from app.services import (
     get_alias_groups,
     get_collection_stats,
+    get_document_by_id,
+    get_document_counts,
     get_featured_collections,
     get_last_scan_info,
     get_media_by_id,
     get_post_by_id,
     get_poster_candidates,
     get_subbranch_stats,
+    list_collection_notes,
     relink_missing_media,
     save_post,
+    search_documents,
     search_media,
     search_posts,
     set_manual_txt_link,
@@ -186,6 +191,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "missing": conn.execute("SELECT COUNT(*) FROM media WHERE is_missing = 1").fetchone()[0],
                 "saved_posts": conn.execute("SELECT COUNT(*) FROM posts WHERE is_favorite = 1").fetchone()[0],
                 "saved_media": conn.execute("SELECT COUNT(*) FROM media WHERE is_favorite = 1").fetchone()[0],
+                "docs": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind != 'long_video'").fetchone()[0],
+                "long_videos": conn.execute("SELECT COUNT(*) FROM documents WHERE is_missing = 0 AND doc_kind = 'long_video'").fetchone()[0],
+                "notes": conn.execute("SELECT COUNT(*) FROM collection_notes WHERE is_missing = 0").fetchone()[0],
             }
         ctx = {
             "request": request,
@@ -323,7 +331,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             oversized = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM skipped_files WHERE reason = 'oversized' ORDER BY size_bytes DESC"
+                    "SELECT * FROM documents WHERE doc_kind = 'long_video' ORDER BY is_missing ASC, size_bytes DESC"
                 ).fetchall()
             ]
             scan_seq = int(
@@ -399,6 +407,161 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 lib_url=lib_url,
                 active_filters=active_filters,
                 current_library_url=current_library_url,
+            ),
+        )
+
+    # ------------------------------------------------------------------
+    # 2B. TÀI LIỆU & VIDEO DÀI (DOCUMENTS) + GHI CHÚ KHO (NOTES)
+    # ------------------------------------------------------------------
+    @app.get("/documents", response_class=HTMLResponse)
+    def documents_page(
+        request: Request,
+        q: str = Query(default=""),
+        kind: str = Query(default=""),
+    ):
+        clean_kind = kind if kind in ("pdf", "excel", "word", "long_video") else ""
+        with get_db(cfg.db_path) as conn:
+            doc_counts = get_document_counts(conn)
+            if clean_kind == "long_video":
+                docs_list, matched_aliases = search_documents(
+                    conn, q=q, doc_kind="long_video", include_long_videos=True
+                )
+                long_videos: list[dict[str, Any]] = []
+            elif clean_kind in ("pdf", "excel", "word"):
+                docs_list, matched_aliases = search_documents(
+                    conn, q=q, doc_kind=clean_kind, include_long_videos=False
+                )
+                long_videos = []
+            else:
+                docs_list, matched_aliases = search_documents(
+                    conn, q=q, doc_kind="", include_long_videos=False
+                )
+                long_videos, lv_aliases = search_documents(
+                    conn, q=q, doc_kind="long_video", include_long_videos=True
+                )
+                for a in lv_aliases:
+                    if a not in matched_aliases:
+                        matched_aliases.append(a)
+
+        base_params = {"q": q.strip(), "kind": clean_kind}
+        current_docs_url = _build_query_url("/documents", base_params)
+
+        def doc_url(**overrides: Any) -> str:
+            return _build_query_url("/documents", base_params, **overrides)
+
+        return templates.TemplateResponse(
+            request,
+            "documents.html",
+            _base_context(
+                request,
+                "library",
+                library_tab="documents",
+                docs=docs_list,
+                long_videos=long_videos,
+                doc_counts=doc_counts,
+                q=q,
+                kind=clean_kind,
+                matched_aliases=matched_aliases,
+                doc_url=doc_url,
+                current_docs_url=current_docs_url,
+            ),
+        )
+
+    @app.get("/documents/{doc_id}", response_class=HTMLResponse)
+    def document_detail_page(
+        request: Request,
+        doc_id: int,
+        return_to: str = Query(default=""),
+    ):
+        safe_return = _safe_return_url(return_to, fallback="/documents")
+        has_custom_return = bool(return_to.strip()) and safe_return != "/documents"
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+            if not doc:
+                raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+        # Live disk verification so missing state is accurate immediately
+        disk_ok = False
+        if not doc["is_missing"]:
+            try:
+                _resolve_media_file(cfg, doc["rel_path"])
+                disk_ok = True
+            except HTTPException:
+                disk_ok = False
+        doc["disk_ok"] = disk_ok
+        return templates.TemplateResponse(
+            request,
+            "document_detail.html",
+            _base_context(
+                request,
+                "library",
+                library_tab="documents",
+                doc=doc,
+                return_to=safe_return,
+                has_custom_return=has_custom_return,
+            ),
+        )
+
+    @app.get("/documents/{doc_id}/file")
+    def serve_document_file(doc_id: int):
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+        file_path = _resolve_media_file(cfg, doc["rel_path"])
+        safe_name = doc["filename"].replace('"', "'")
+        # RFC 5987 UTF-8 filename* + inline disposition for browser PDF viewing
+        disposition = f"inline; filename*=UTF-8''{quote(safe_name)}"
+        return FileResponse(
+            path=file_path,
+            media_type=doc["mime_type"],
+            headers={
+                "Content-Disposition": disposition,
+                "Cache-Control": "private, max-age=3600",
+            },
+        )
+
+    @app.post("/api/documents/{doc_id}/open")
+    def open_document_with_default_app(request: Request, doc_id: int):
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise HTTPException(status_code=403, detail="Chỉ hỗ trợ trên máy cục bộ.")
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+        file_path = _resolve_media_file(cfg, doc["rel_path"])
+        if sys.platform == "win32" and client_host != "testclient":
+            os.startfile(str(file_path))
+        return JSONResponse({"ok": True, "action": "open", "path": str(file_path), "filename": doc["filename"]})
+
+    @app.post("/api/documents/{doc_id}/reveal")
+    def reveal_document_in_explorer(request: Request, doc_id: int):
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            raise HTTPException(status_code=403, detail="Chỉ hỗ trợ trên máy cục bộ.")
+        with get_db(cfg.db_path) as conn:
+            doc = get_document_by_id(conn, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+        file_path = _resolve_media_file(cfg, doc["rel_path"])
+        if sys.platform == "win32" and client_host != "testclient":
+            subprocess.Popen(["explorer", "/select,", str(file_path)])
+        return JSONResponse({"ok": True, "action": "reveal", "path": str(file_path), "filename": doc["filename"]})
+
+    @app.get("/notes", response_class=HTMLResponse)
+    def notes_page(request: Request, q: str = Query(default="")):
+        with get_db(cfg.db_path) as conn:
+            notes, matched_aliases = list_collection_notes(conn, q=q)
+        return templates.TemplateResponse(
+            request,
+            "notes.html",
+            _base_context(
+                request,
+                "library",
+                library_tab="notes",
+                notes=notes,
+                q=q,
+                matched_aliases=matched_aliases,
             ),
         )
 
@@ -605,7 +768,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             oversized = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT * FROM skipped_files WHERE reason = 'oversized' ORDER BY size_bytes DESC"
+                    "SELECT * FROM documents WHERE doc_kind = 'long_video' ORDER BY is_missing ASC, size_bytes DESC"
                 ).fetchall()
             ]
             outside_v1 = [

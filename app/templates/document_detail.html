@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}{{ doc.display_title }} · Tài liệu{% endblock %}
+
+{% block content %}
+  <div class="article-top-bar">
+    <a class="btn btn-sm btn-ghost" href="{{ return_to }}">
+      {% if has_custom_return %}← Quay lại danh sách đang duyệt{% else %}← Quay lại Tài liệu{% endif %}
+    </a>
+    <div class="header-actions" style="flex-wrap:wrap;">
+      {% if doc.disk_ok %}
+        {% if doc.doc_kind == 'pdf' %}
+          <a class="btn btn-sm" href="/documents/{{ doc.id }}/file" target="_blank" rel="noopener">Mở PDF tab mới</a>
+        {% endif %}
+        <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ doc.id }}">
+          {{ 'Mở trình phát ngoài' if doc.doc_kind == 'long_video' else 'Mở tệp gốc' }}
+        </button>
+        <button type="button" class="btn btn-sm" data-reveal-doc="{{ doc.id }}">Hiện trong Explorer</button>
+      {% endif %}
+    </div>
+  </div>
+
+  <header style="margin-bottom:1.4rem;">
+    <div class="kicker">
+      <span class="kicker-accent">
+        {% if doc.doc_kind == 'pdf' %}Tài liệu PDF
+        {% elif doc.doc_kind == 'excel' %}Bảng tính Excel
+        {% elif doc.doc_kind == 'word' %}Văn bản Word
+        {% else %}Video dài (trình phát ngoài){% endif %}
+      </span>
+      <span class="kicker-sep">·</span>
+      <span>{{ doc.collection_label }}</span>
+      <span class="kicker-sep">·</span>
+      <span>{{ doc.size_bytes | fmt_size }}</span>
+    </div>
+    <h1 class="article-title" style="font-size:1.75rem;margin-top:0.35rem;">{{ doc.display_title }}</h1>
+    <div class="field-hint mono">{{ doc.rel_path }}</div>
+  </header>
+
+  {% if not doc.disk_ok or doc.is_missing %}
+    <div class="banner banner-error" role="alert">
+      <div>
+        <strong>Tệp nguồn hiện tạm thiếu trên đĩa:</strong> <span class="mono">{{ doc.rel_path }}</span><br>
+        Kiểm tra lại thư mục Google Drive hoặc chạy <strong>Quét thư mục</strong> ở Thư viện để cập nhật trạng thái.
+      </div>
+      <a class="btn btn-sm" href="{{ return_to }}">← Quay lại</a>
+    </div>
+  {% elif doc.doc_kind == 'pdf' %}
+    <section class="media-stage" aria-label="Trình xem nhanh PDF">
+      <div class="stage-header">
+        <span class="field-hint">
+          Nếu trình duyệt không hiển thị khung PDF bên dưới, hãy bấm <strong>Mở PDF tab mới</strong> hoặc <strong>Mở tệp gốc</strong>.
+        </span>
+      </div>
+      <iframe
+        class="pdf-frame"
+        src="/documents/{{ doc.id }}/file"
+        title="Xem nhanh PDF: {{ doc.display_title }}"
+        loading="lazy"
+      ></iframe>
+    </section>
+  {% else %}
+    <section class="panel-card" style="max-width:720px;">
+      <h2>Mở trực tiếp từ kho cục bộ</h2>
+      <p class="field-hint" style="margin:0 0 1rem;">
+        {% if doc.doc_kind == 'long_video' %}
+          Tệp này vượt ngưỡng phát trực tiếp trên web ({{ config.max_file_bytes | fmt_size }}). Bạn có thể mở thẳng bằng trình phát mặc định trên Windows (VLC / PotPlayer / Media Player) hoặc mở thư mục chứa tệp.
+        {% elif doc.doc_kind == 'excel' %}
+          Bảng tính Excel được mở trực tiếp bằng ứng dụng mặc định trên máy để giữ đầy đủ sheet, màu ô và ghi chú.
+        {% else %}
+          Tệp Word được mở trực tiếp bằng ứng dụng mặc định trên máy để giữ nguyên hình ảnh nhúng và định dạng gốc.
+        {% endif %}
+      </p>
+      <div class="header-actions" style="flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" data-open-doc="{{ doc.id }}">
+          {{ 'Mở trình phát ngoài' if doc.doc_kind == 'long_video' else 'Mở tệp gốc' }}
+        </button>
+        <button type="button" class="btn" data-reveal-doc="{{ doc.id }}">Hiện trong Explorer</button>
+        <a class="btn btn-ghost" href="{{ return_to }}">← Quay lại danh sách</a>
+      </div>
+    </section>
+  {% endif %}
+{% endblock %}

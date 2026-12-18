@@ -328,21 +328,66 @@
     });
   });
 
-  // 5. Reveal original file in Windows Explorer
+  // 5. Open / Reveal original local file (media & documents) on Windows
   document.addEventListener("click", function (e) {
-    const btn = e.target.closest("[data-reveal-media]");
-    if (!btn) return;
-    const mediaId = btn.dataset.revealMedia;
-    btn.disabled = true;
-    fetch("/api/media/" + mediaId + "/reveal", { method: "POST" })
-      .then(function (r) { return r.json(); })
-      .then(function () {
-        btn.disabled = false;
-        btn.textContent = "Đã mở thư mục";
-      })
-      .catch(function () {
-        btn.disabled = false;
-      });
+    const revealMediaBtn = e.target.closest("[data-reveal-media]");
+    if (revealMediaBtn) {
+      const mediaId = revealMediaBtn.dataset.revealMedia;
+      revealMediaBtn.disabled = true;
+      fetch("/api/media/" + mediaId + "/reveal", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function () {
+          revealMediaBtn.disabled = false;
+          revealMediaBtn.textContent = "Đã mở thư mục";
+        })
+        .catch(function () {
+          revealMediaBtn.disabled = false;
+        });
+      return;
+    }
+
+    const openDocBtn = e.target.closest("[data-open-doc]");
+    if (openDocBtn) {
+      const docId = openDocBtn.dataset.openDoc;
+      const orig = openDocBtn.textContent;
+      openDocBtn.disabled = true;
+      fetch("/api/documents/" + docId + "/open", { method: "POST" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("not_found");
+          return r.json();
+        })
+        .then(function () {
+          openDocBtn.disabled = false;
+          openDocBtn.textContent = "Đã mở tệp ✓";
+          setTimeout(function () { openDocBtn.textContent = orig; }, 2000);
+        })
+        .catch(function () {
+          openDocBtn.disabled = false;
+          openDocBtn.textContent = "Tệp không khả dụng";
+        });
+      return;
+    }
+
+    const revealDocBtn = e.target.closest("[data-reveal-doc]");
+    if (revealDocBtn) {
+      const docId = revealDocBtn.dataset.revealDoc;
+      const orig = revealDocBtn.textContent;
+      revealDocBtn.disabled = true;
+      fetch("/api/documents/" + docId + "/reveal", { method: "POST" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("not_found");
+          return r.json();
+        })
+        .then(function () {
+          revealDocBtn.disabled = false;
+          revealDocBtn.textContent = "Đã mở Explorer ✓";
+          setTimeout(function () { revealDocBtn.textContent = orig; }, 2000);
+        })
+        .catch(function () {
+          revealDocBtn.disabled = false;
+          revealDocBtn.textContent = "Tệp không khả dụng";
+        });
+    }
   });
 
   // 6. Multi-clip Album Switcher (W3C WAI-ARIA Tabs Pattern with roving tabindex & Arrow/Home/End keys)

@@ -4,16 +4,16 @@
 {% block content %}
   <div class="section-bar">
     <div>
-      <h1 class="section-title" style="font-size:1.6rem;">Thư viện khoảnh khắc</h1>
+      <h1 class="section-title" style="font-size:1.6rem;">Thư viện</h1>
       <div class="field-hint">
-        Đang hiện <strong>{{ items | length }}</strong> mục
+        Đang hiện <strong>{{ items | length }}</strong> khoảnh khắc
         {% if last_scan %} · {{ last_scan.video_count }} video, {{ last_scan.image_count }} ảnh khả dụng{% endif %}
       </div>
     </div>
 
     <div class="header-actions" style="flex-wrap:wrap;">
       <form action="/scan" method="post" data-scan-form>
-        <input type="hidden" name="next_url" value="/library">
+        <input type="hidden" name="next_url" value="{{ current_library_url }}">
         <button type="submit" class="btn btn-navy btn-sm">↻ Quét thư mục</button>
       </form>
       {% if missing_poster_count > 0 %}
@@ -24,6 +24,18 @@
       <a class="btn btn-ghost btn-sm" href="/settings">Kho &amp; Sao lưu</a>
     </div>
   </div>
+
+  <nav class="library-subnav" aria-label="Phân mục thư viện">
+    <a class="subnav-tab is-active" href="/library">
+      Khoảnh khắc <span class="subnav-count">{{ nav_counts.media }}</span>
+    </a>
+    <a class="subnav-tab" href="/documents">
+      Tài liệu &amp; Video dài <span class="subnav-count">{{ nav_counts.docs + nav_counts.long_videos }}</span>
+    </a>
+    <a class="subnav-tab" href="/notes">
+      Ghi chú kho <span class="subnav-count">{{ nav_counts.notes }}</span>
+    </a>
+  </nav>
 
   <div class="batch-progress hidden" data-batch-status role="status" aria-live="polite"></div>
 
@@ -190,24 +202,32 @@
   {% if oversized %}
     <details class="panel-card" style="margin-top:2.25rem;">
       <summary style="cursor:pointer;font-weight:600;color:var(--ink-soft);">
-        {{ oversized | length }} tệp lớn vượt ngưỡng {{ config.max_file_bytes | fmt_size }} (ngoài phạm vi phát V1)
+        {{ oversized | length }} video dài vượt ngưỡng {{ config.max_file_bytes | fmt_size }} (mở bằng trình phát ngoài)
       </summary>
-      <table class="data-table" style="margin-top:0.75rem;">
-        <thead>
-          <tr>
-            <th>Đường dẫn trong kho</th>
-            <th>Kích thước</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for f in oversized %}
-            <tr>
-              <td class="mono">{{ f.rel_path }}</td>
-              <td>{{ f.size_bytes | fmt_size }}</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      <div class="doc-list" style="margin-top:0.85rem;">
+        {% for f in oversized %}
+          <div class="doc-row">
+            <div class="doc-main">
+              <div class="doc-head">
+                <span class="badge badge-navy">Video dài</span>
+                <strong>{{ f.display_title }}</strong>
+                {% if f.is_missing %}<span class="badge badge-warn">Tạm thiếu</span>{% endif %}
+              </div>
+              <div class="field-hint">
+                {{ f.collection_label }} · {{ f.size_bytes | fmt_size }} · <span class="mono">{{ f.rel_path }}</span>
+              </div>
+            </div>
+            <div class="header-actions">
+              {% if not f.is_missing %}
+                <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ f.id }}">Mở trình phát ngoài</button>
+                <button type="button" class="btn btn-sm" data-reveal-doc="{{ f.id }}">Hiện trong Explorer</button>
+              {% else %}
+                <a class="btn btn-sm" href="/documents/{{ f.id }}?return_to={{ current_library_url | urlencode }}">Xem trạng thái</a>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </div>
     </details>
   {% endif %}
 {% endblock %}

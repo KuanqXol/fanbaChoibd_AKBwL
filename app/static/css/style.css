@@ -878,6 +878,103 @@ img, video {
   line-height: 1;
 }
 
+/* Library Sub-navigation (Khoảnh khắc · Tài liệu · Ghi chú) */
+.library-subnav {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1.25rem;
+  flex-wrap: wrap;
+}
+.subnav-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.95rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color var(--transition), border-color var(--transition);
+}
+.subnav-tab:hover {
+  color: var(--ink);
+}
+.subnav-tab.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.subnav-count {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* Documents & Long-video List */
+.doc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.85rem 1.05rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--transition);
+}
+.doc-row:hover {
+  border-color: var(--border-strong);
+}
+.doc-row.is-missing {
+  background: var(--err-bg);
+  border-color: #e6c1c4;
+}
+.doc-main {
+  min-width: 0;
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.doc-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.doc-title {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: 0.95rem;
+}
+.doc-title:hover {
+  color: var(--accent);
+}
+.doc-folder-tag {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.pdf-frame {
+  width: 100%;
+  height: 76vh;
+  min-height: 460px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
 .media-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));

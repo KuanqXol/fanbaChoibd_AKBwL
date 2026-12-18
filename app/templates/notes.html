@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Ghi chú kho · Thư viện · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <div>
+      <h1 class="section-title" style="font-size:1.6rem;">Thư viện</h1>
+      <div class="field-hint">{{ notes | length }} ghi chú cấp kho &amp; bộ sưu tập (<span class="mono">1 - note.txt</span>)</div>
+    </div>
+
+    <div class="header-actions" style="flex-wrap:wrap;">
+      <form action="/scan" method="post" data-scan-form>
+        <input type="hidden" name="next_url" value="/notes">
+        <button type="submit" class="btn btn-navy btn-sm">↻ Quét thư mục</button>
+      </form>
+      <a class="btn btn-ghost btn-sm" href="/settings">Kho &amp; Sao lưu</a>
+    </div>
+  </div>
+
+  <nav class="library-subnav" aria-label="Phân mục thư viện">
+    <a class="subnav-tab" href="/library">
+      Khoảnh khắc <span class="subnav-count">{{ nav_counts.media }}</span>
+    </a>
+    <a class="subnav-tab" href="/documents">
+      Tài liệu &amp; Video dài <span class="subnav-count">{{ nav_counts.docs + nav_counts.long_videos }}</span>
+    </a>
+    <a class="subnav-tab is-active" href="/notes">
+      Ghi chú kho <span class="subnav-count">{{ nav_counts.notes }}</span>
+    </a>
+  </nav>
+
+  <div class="filter-panel">
+    <form class="filter-row" action="/notes" method="get">
+      <input
+        class="filter-search"
+        type="search"
+        name="q"
+        value="{{ q }}"
+        placeholder="Tìm trong ghi chú kho (VD: Oshimen, Mayuki, DoubleMatsui, Choibd)…"
+        aria-label="Tìm trong ghi chú kho"
+      >
+      <button type="submit" class="btn btn-primary btn-sm">Tìm</button>
+      {% if q %}<a class="btn btn-ghost btn-sm" href="/notes">Đặt lại</a>{% endif %}
+    </form>
+  </div>
+
+  {% if notes %}
+    <div class="form-stack" style="gap:1.25rem;max-width:780px;">
+      {% for n in notes %}
+        <article class="panel-card" style="margin-bottom:0;">
+          <div class="saved-notes-head">
+            <div>
+              <span class="saved-notes-label">Ghi chú lưu từ tệp</span>
+              <h2 style="margin:0.25rem 0 0;font-size:1.25rem;">{{ n.collection_label }}</h2>
+            </div>
+            <div class="header-actions">
+              <span class="mono field-hint">{{ n.rel_path }}</span>
+              {% if n.dir_rel %}
+                <a class="btn btn-sm" href="/library?dir={{ n.dir_rel | urlencode }}">Mở nhóm này →</a>
+              {% else %}
+                <a class="btn btn-sm" href="/library">Mở Thư viện →</a>
+              {% endif %}
+            </div>
+          </div>
+          <div class="prose" style="font-size:1.02rem;line-height:1.82;">
+            <p style="margin:0;">{{ n.content }}</p>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>Không tìm thấy ghi chú phù hợp</h3>
+      <p>Các tệp <span class="mono">1 - note.txt</span> trong thư mục kho và bộ sưu tập sẽ xuất hiện tại đây sau khi quét.</p>
+      <a class="btn" href="/notes">Xem tất cả ghi chú</a>
+    </div>
+  {% endif %}
+{% endblock %}

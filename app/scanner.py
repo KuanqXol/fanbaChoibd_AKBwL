@@ -15,6 +15,7 @@ from app.text_utils import (
     clean_display_title,
     collection_group_for,
     collection_label_for,
+    folder_context_label_for,
     normalize_match_stem,
 )
 
@@ -22,10 +23,26 @@ VIDEO_EXTS: dict[str, str] = {
     ".mp4": "video/mp4",
 }
 
+LONG_VIDEO_EXTS: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+}
+
 IMAGE_EXTS: dict[str, str] = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".jfif": "image/jpeg",
+}
+
+DOCUMENT_EXTS: dict[str, tuple[str, str]] = {
+    ".pdf": ("pdf", "application/pdf"),
+    ".xlsx": ("excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ".xls": ("excel", "application/vnd.ms-excel"),
+    ".docx": ("word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    ".doc": ("word", "application/msword"),
 }
 
 IGNORED_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
@@ -137,8 +154,9 @@ def scan_library(config: AppConfig) -> ScanResult:
             _set_setting(conn, "last_scan_attempt_at", res.finished_at)
         return res
 
-    # Pass 1: Walk filesystem using stat metadata only (never open oversized/media files)
+    # Pass 1: Walk filesystem using stat metadata only (never open oversized/media/doc files)
     discovered_media: dict[str, dict] = {}
+    discovered_docs: dict[str, dict] = {}
     discovered_txts_by_dir: dict[str, list[dict]] = {}
     discovered_txts_by_rel: dict[str, dict] = {}
     discovered_collection_notes: dict[str, dict] = {}
@@ -176,6 +194,22 @@ def scan_library(config: AppConfig) -> ScanResult:
                         "size_bytes": size_bytes,
                         "reason": "oversized",
                     }
+                    if ext_low in LONG_VIDEO_EXTS:
+                        d_title, _ = clean_display_title(stem)
+                        discovered_docs[rel_path] = {
+                            "rel_path": rel_path,
+                            "dir_rel": dir_rel,
+                            "collection_group": collection_group_for(dir_rel),
+                            "collection_label": folder_context_label_for(dir_rel),
+                            "filename": unicodedata.normalize("NFC", fn),
+                            "stem": unicodedata.normalize("NFC", stem),
+                            "ext": ext_low,
+                            "doc_kind": "long_video",
+                            "mime_type": LONG_VIDEO_EXTS[ext_low],
+                            "size_bytes": size_bytes,
+                            "mtime_ns": mtime_ns,
+                            "display_title": d_title,
+                        }
                     continue
 
                 if ext_low in VIDEO_EXTS or ext_low in IMAGE_EXTS:
@@ -211,6 +245,29 @@ def scan_library(config: AppConfig) -> ScanResult:
                     else:
                         discovered_txts_by_dir.setdefault(dir_rel, []).append(txt_info)
                         discovered_txts_by_rel[rel_path] = txt_info
+                elif ext_low in DOCUMENT_EXTS:
+                    doc_kind, doc_mime = DOCUMENT_EXTS[ext_low]
+                    d_title = unicodedata.normalize("NFC", stem).strip() or fn
+                    discovered_docs[rel_path] = {
+                        "rel_path": rel_path,
+                        "dir_rel": dir_rel,
+                        "collection_group": collection_group_for(dir_rel),
+                        "collection_label": folder_context_label_for(dir_rel),
+                        "filename": unicodedata.normalize("NFC", fn),
+                        "stem": unicodedata.normalize("NFC", stem),
+                        "ext": ext_low,
+                        "doc_kind": doc_kind,
+                        "mime_type": doc_mime,
+                        "size_bytes": size_bytes,
+                        "mtime_ns": mtime_ns,
+                        "display_title": d_title,
+                    }
+                    discovered_skipped[rel_path] = {
+                        "rel_path": rel_path,
+                        "filename": fn,
+                        "size_bytes": size_bytes,
+                        "reason": "outside_v1",
+                    }
                 else:
                     discovered_skipped[rel_path] = {
                         "rel_path": rel_path,
@@ -536,6 +593,71 @@ def scan_library(config: AppConfig) -> ScanResult:
                     now_iso,
                 ),
             )
+
+        # Upsert indexed documents & long videos (PDF, Excel, Word, long_video)
+        for rel_path, d in discovered_docs.items():
+            kind_tokens = {
+                "pdf": "pdf tab nhac tai lieu",
+                "excel": "excel xlsx bang tinh tai lieu",
+                "word": "word docx tai lieu",
+                "long_video": "video dai trinh phat ngoai",
+            }.get(d["doc_kind"], "")
+            doc_search = build_search_blob(
+                [
+                    d["display_title"],
+                    d["filename"],
+                    d["rel_path"],
+                    d["collection_label"],
+                    kind_tokens,
+                ]
+            )
+            conn.execute(
+                """
+                INSERT INTO documents (
+                    rel_path, dir_rel, collection_group, collection_label,
+                    filename, stem, ext, doc_kind, mime_type,
+                    size_bytes, mtime_ns, display_title,
+                    is_missing, last_seen_scan, last_seen_at, search_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                ON CONFLICT(rel_path) DO UPDATE SET
+                    dir_rel = excluded.dir_rel,
+                    collection_group = excluded.collection_group,
+                    collection_label = excluded.collection_label,
+                    filename = excluded.filename,
+                    stem = excluded.stem,
+                    ext = excluded.ext,
+                    doc_kind = excluded.doc_kind,
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    mtime_ns = excluded.mtime_ns,
+                    display_title = excluded.display_title,
+                    is_missing = 0,
+                    last_seen_scan = excluded.last_seen_scan,
+                    last_seen_at = excluded.last_seen_at,
+                    search_text = excluded.search_text
+                """,
+                (
+                    rel_path,
+                    d["dir_rel"],
+                    d["collection_group"],
+                    d["collection_label"],
+                    d["filename"],
+                    d["stem"],
+                    d["ext"],
+                    d["doc_kind"],
+                    d["mime_type"],
+                    d["size_bytes"],
+                    d["mtime_ns"],
+                    d["display_title"],
+                    scan_seq,
+                    now_iso,
+                    doc_search,
+                ),
+            )
+        conn.execute(
+            "UPDATE documents SET is_missing = 1 WHERE last_seen_scan < ?",
+            (scan_seq,),
+        )
 
         # Refresh skipped_files table
         conn.execute("DELETE FROM skipped_files")

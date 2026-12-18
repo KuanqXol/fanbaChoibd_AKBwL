@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Tài liệu · Thư viện · Lụy AKB{% endblock %}
+
+{% block content %}
+  <div class="section-bar">
+    <div>
+      <h1 class="section-title" style="font-size:1.6rem;">Thư viện</h1>
+      <div class="field-hint">
+        {{ doc_counts.pdf }} PDF · {{ doc_counts.excel }} Excel · {{ doc_counts.word }} Word · {{ doc_counts.long_videos if doc_counts.long_videos is defined else doc_counts.long_video }} video dài (&gt; {{ config.max_file_bytes | fmt_size }})
+      </div>
+    </div>
+
+    <div class="header-actions" style="flex-wrap:wrap;">
+      <form action="/scan" method="post" data-scan-form>
+        <input type="hidden" name="next_url" value="{{ current_docs_url }}">
+        <button type="submit" class="btn btn-navy btn-sm">↻ Quét thư mục</button>
+      </form>
+      <a class="btn btn-ghost btn-sm" href="/settings">Kho &amp; Sao lưu</a>
+    </div>
+  </div>
+
+  <nav class="library-subnav" aria-label="Phân mục thư viện">
+    <a class="subnav-tab" href="/library">
+      Khoảnh khắc <span class="subnav-count">{{ nav_counts.media }}</span>
+    </a>
+    <a class="subnav-tab is-active" href="/documents">
+      Tài liệu &amp; Video dài <span class="subnav-count">{{ nav_counts.docs + nav_counts.long_videos }}</span>
+    </a>
+    <a class="subnav-tab" href="/notes">
+      Ghi chú kho <span class="subnav-count">{{ nav_counts.notes }}</span>
+    </a>
+  </nav>
+
+  <div class="filter-panel">
+    <form class="filter-row" action="/documents" method="get">
+      <input
+        class="filter-search"
+        type="search"
+        name="q"
+        value="{{ q }}"
+        placeholder="Tìm PDF, Excel, Word hoặc video dài (VD: Aitakatta, Lịch Takamina, AKBINGO, Saitama)…"
+        aria-label="Tìm trong mục Tài liệu"
+      >
+      {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
+      <button type="submit" class="btn btn-primary btn-sm">Tìm</button>
+      {% if q or kind %}
+        <a class="btn btn-ghost btn-sm" href="/documents">Đặt lại</a>
+      {% endif %}
+    </form>
+
+    <div class="chip-bar" aria-label="Lọc theo loại tài liệu">
+      <a class="chip {% if not kind %}is-active{% endif %}" href="{{ doc_url(kind='') }}">
+        Tất cả tài liệu ({{ doc_counts.docs_only }})
+      </a>
+      <a class="chip {% if kind == 'pdf' %}is-active{% endif %}" href="{{ doc_url(kind='pdf') }}">
+        PDF ({{ doc_counts.pdf }})
+      </a>
+      <a class="chip {% if kind == 'excel' %}is-active{% endif %}" href="{{ doc_url(kind='excel') }}">
+        Excel ({{ doc_counts.excel }})
+      </a>
+      <a class="chip {% if kind == 'word' %}is-active{% endif %}" href="{{ doc_url(kind='word') }}">
+        Word ({{ doc_counts.word }})
+      </a>
+      <a class="chip {% if kind == 'long_video' %}is-active{% endif %}" href="{{ doc_url(kind='long_video') }}">
+        Video dài ({{ doc_counts.long_video }})
+      </a>
+    </div>
+  </div>
+
+  {% if q or kind %}
+    <div class="active-scope-bar">
+      <div class="active-scope-chips">
+        <span class="active-scope-count">
+          Phạm vi Tài liệu ({{ (docs | length) + (long_videos | length) }} kết quả):
+        </span>
+        {% if q %}
+          <a class="scope-chip" href="{{ doc_url(q='') }}">Từ khóa: “{{ q }}” <span class="scope-chip-x">×</span></a>
+        {% endif %}
+        {% if kind %}
+          <a class="scope-chip" href="{{ doc_url(kind='') }}">Loại: {{ kind | upper }} <span class="scope-chip-x">×</span></a>
+        {% endif %}
+      </div>
+      <div class="header-actions">
+        {% if q %}
+          <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Tìm “{{ q }}” ở Khoảnh khắc →</a>
+        {% endif %}
+        <a class="btn btn-ghost btn-sm" href="/documents">Đặt lại</a>
+      </div>
+    </div>
+  {% endif %}
+
+  {% set ret_q = '?return_to=' ~ (current_docs_url | urlencode) %}
+
+  {% if docs %}
+    <section class="editorial-section">
+      <div class="section-bar">
+        <h2 class="section-kicker-title">
+          {% if kind == 'long_video' %}
+            Video dài vượt ngưỡng {{ config.max_file_bytes | fmt_size }} ({{ docs | length }})
+          {% elif kind %}
+            Tài liệu {{ kind | upper }} ({{ docs | length }})
+          {% else %}
+            Tài liệu trong kho ({{ docs | length }})
+          {% endif %}
+        </h2>
+        <span class="field-hint">Nhấn “Mở tệp gốc” để mở trực tiếp bằng ứng dụng mặc định trên Windows.</span>
+      </div>
+
+      <div class="doc-list">
+        {% for d in docs %}
+          <article class="doc-row {% if d.is_missing %}is-missing{% endif %}">
+            <div class="doc-main">
+              <div class="doc-head">
+                <span class="badge {% if d.doc_kind == 'pdf' %}badge-accent{% elif d.doc_kind == 'long_video' %}badge-navy{% elif d.doc_kind == 'word' %}badge-ok{% endif %}">
+                  {% if d.doc_kind == 'pdf' %}PDF
+                  {% elif d.doc_kind == 'excel' %}Excel
+                  {% elif d.doc_kind == 'word' %}Word
+                  {% else %}Video dài{% endif %}
+                </span>
+                <a class="doc-title" href="/documents/{{ d.id }}{{ ret_q }}">{{ d.display_title }}</a>
+                <span class="doc-folder-tag">{{ d.collection_label }}</span>
+                {% if d.is_missing %}
+                  <span class="badge badge-warn">Tệp tạm thiếu</span>
+                {% endif %}
+              </div>
+              <div class="field-hint">
+                <span class="mono">{{ d.rel_path }}</span> · {{ d.size_bytes | fmt_size }}
+              </div>
+            </div>
+
+            <div class="header-actions" style="flex-wrap:wrap;">
+              {% if d.doc_kind == 'pdf' and not d.is_missing %}
+                <a class="btn btn-sm btn-primary" href="/documents/{{ d.id }}{{ ret_q }}">Xem nhanh PDF</a>
+                <button type="button" class="btn btn-sm" data-open-doc="{{ d.id }}">Mở tệp gốc</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+              {% elif d.doc_kind == 'long_video' and not d.is_missing %}
+                <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ d.id }}">Mở trình phát ngoài</button>
+                <button type="button" class="btn btn-sm" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+              {% elif not d.is_missing %}
+                <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ d.id }}">Mở tệp gốc</button>
+                <button type="button" class="btn btn-sm" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+                <a class="btn btn-sm btn-ghost" href="/documents/{{ d.id }}{{ ret_q }}">Chi tiết</a>
+              {% else %}
+                <a class="btn btn-sm" href="/documents/{{ d.id }}{{ ret_q }}">Xem trạng thái</a>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </section>
+  {% else %}
+    <div class="empty-state">
+      <h3>Không tìm thấy tài liệu phù hợp</h3>
+      <p>Thử bỏ bộ lọc hoặc bấm <strong>Quét thư mục</strong> để cập nhật danh sách PDF, Excel, Word và video dài từ kho Drive.</p>
+      <a class="btn" href="/documents">Xem toàn bộ Tài liệu</a>
+    </div>
+  {% endif %}
+
+  {% if long_videos %}
+    <details class="panel-card" {% if q %}open{% endif %}>
+      <summary style="cursor:pointer;font-weight:600;color:var(--ink);">
+        Video dài vượt ngưỡng {{ config.max_file_bytes | fmt_size }} ({{ long_videos | length }} tệp — mở bằng trình phát ngoài)
+      </summary>
+      <div class="doc-list" style="margin-top:0.85rem;">
+        {% for d in long_videos %}
+          <article class="doc-row {% if d.is_missing %}is-missing{% endif %}">
+            <div class="doc-main">
+              <div class="doc-head">
+                <span class="badge badge-navy">Video dài</span>
+                <a class="doc-title" href="/documents/{{ d.id }}{{ ret_q }}">{{ d.display_title }}</a>
+                <span class="doc-folder-tag">{{ d.collection_label }}</span>
+                {% if d.is_missing %}<span class="badge badge-warn">Tệp tạm thiếu</span>{% endif %}
+              </div>
+              <div class="field-hint">
+                <span class="mono">{{ d.rel_path }}</span> · {{ d.size_bytes | fmt_size }}
+              </div>
+            </div>
+            <div class="header-actions" style="flex-wrap:wrap;">
+              {% if not d.is_missing %}
+                <button type="button" class="btn btn-sm btn-primary" data-open-doc="{{ d.id }}">Mở trình phát ngoài</button>
+                <button type="button" class="btn btn-sm" data-reveal-doc="{{ d.id }}">Hiện trong Explorer</button>
+              {% else %}
+                <a class="btn btn-sm" href="/documents/{{ d.id }}{{ ret_q }}">Xem trạng thái</a>
+              {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </details>
+  {% endif %}
+{% endblock %}

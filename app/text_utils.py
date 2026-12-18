@@ -39,14 +39,17 @@ DEFAULT_ALIASES: list[tuple[str, list[str], str]] = [
 ]
 
 COLLECTION_DISPLAY_MAP: dict[str, str] = {
-    "": "Góc tổng hợp",
+    "": "Thư mục gốc",
     "akbingo": "AKBINGO!",
     "Anni": "Kỷ niệm",
     "Anni/AKB 10 anni": "Kỷ niệm 10 năm",
     "Anni/AKB 20 anni": "Kỷ niệm 20 năm",
     "Anni/Team B - 20 anni": "Team B · 20 năm",
     "Anni/Team K - 20 anni": "Team K · 20 năm",
+    "bên lề": "Bên lề",
+    "bên lề/concert": "Bên lề · Concert",
     "concert": "Concert",
+    "m": "Tab nhạc (m)",
     "Majisuka Gakuen": "Majisuka Gakuen",
     "xào cúp pồ": "Xào cúp pồ",
     "xào cúp pồ/AtsuMina": "Xào cúp pồ · AtsuMina",
@@ -84,12 +87,20 @@ def slugify(text: str) -> str:
 
 def collection_label_for(dir_rel: str) -> str:
     norm_dir = dir_rel.replace("\\", "/").strip("/")
-    if norm_dir in COLLECTION_DISPLAY_MAP:
-        return COLLECTION_DISPLAY_MAP[norm_dir]
     if not norm_dir:
         return "Góc tổng hợp"
+    if norm_dir in COLLECTION_DISPLAY_MAP:
+        return COLLECTION_DISPLAY_MAP[norm_dir]
     parts = [p.strip() for p in norm_dir.split("/") if p.strip()]
     return " · ".join(parts)
+
+
+def folder_context_label_for(dir_rel: str) -> str:
+    """Clear folder context label for documents (distinguishing root vs bên lề vs m)."""
+    norm_dir = dir_rel.replace("\\", "/").strip("/")
+    if not norm_dir:
+        return "Thư mục gốc"
+    return COLLECTION_DISPLAY_MAP.get(norm_dir, norm_dir)
 
 
 def collection_group_for(dir_rel: str) -> str:

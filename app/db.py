@@ -81,6 +81,30 @@ CREATE TABLE IF NOT EXISTS skipped_files (
     last_seen_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rel_path TEXT NOT NULL UNIQUE,
+    dir_rel TEXT NOT NULL DEFAULT '',
+    collection_group TEXT NOT NULL DEFAULT 'root',
+    collection_label TEXT NOT NULL DEFAULT 'Thư mục gốc',
+    filename TEXT NOT NULL,
+    stem TEXT NOT NULL,
+    ext TEXT NOT NULL,
+    doc_kind TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    display_title TEXT NOT NULL,
+    is_missing INTEGER NOT NULL DEFAULT 0,
+    last_seen_scan INTEGER NOT NULL DEFAULT 1,
+    last_seen_at TEXT NOT NULL,
+    search_text TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_kind ON documents(doc_kind);
+CREATE INDEX IF NOT EXISTS idx_documents_dir ON documents(dir_rel);
+CREATE INDEX IF NOT EXISTS idx_documents_missing ON documents(is_missing);
+
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,

@@ -1026,3 +1026,131 @@ def update_media_poster_meta(
         (source, new_ver, focus, media_id),
     )
     return new_ver
+
+
+def search_documents(
+    conn: sqlite3.Connection,
+    *,
+    q: str = "",
+    doc_kind: str = "",
+    dir_prefix: str = "",
+    group: str = "",
+    include_long_videos: bool = True,
+    include_missing: bool = True,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if doc_kind in ("pdf", "excel", "word", "long_video"):
+        clauses.append("doc_kind = ?")
+        params.append(doc_kind)
+    elif not include_long_videos:
+        clauses.append("doc_kind != 'long_video'")
+
+    if group:
+        clauses.append("collection_group = ?")
+        params.append(group)
+    if dir_prefix:
+        norm_prefix = unicodedata.normalize("NFC", dir_prefix.replace("\\", "/").strip("/"))
+        clauses.append("(dir_rel = ? OR dir_rel LIKE ?)")
+        params.extend([norm_prefix, f"{norm_prefix}/%"])
+    if not include_missing:
+        clauses.append("is_missing = 0")
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"""
+        SELECT * FROM documents
+        {where_sql}
+        ORDER BY
+            is_missing ASC,
+            CASE doc_kind
+                WHEN 'pdf' THEN 0
+                WHEN 'word' THEN 1
+                WHEN 'excel' THEN 2
+                WHEN 'long_video' THEN 3
+                ELSE 4
+            END,
+            dir_rel ASC,
+            filename ASC
+        """,
+        params,
+    ).fetchall()
+    items = [dict(r) for r in rows]
+
+    q_norm, alias_sets, matched_names = expand_query_with_aliases(conn, q)
+    if not q_norm:
+        return items, []
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for item in items:
+        s = _score_search_match(
+            q_norm=q_norm,
+            alias_sets=alias_sets,
+            title_norm=normalize_vn(item["display_title"]),
+            tags_norm=normalize_vn(item["doc_kind"]),
+            filename_norm=normalize_vn(item["filename"]),
+            collection_norm=normalize_vn(item["collection_label"]),
+            full_blob=item["search_text"] or normalize_vn(item["rel_path"]),
+        )
+        if s > 0:
+            item["_score"] = s
+            scored.append((s, item))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["is_missing"], pair[1]["filename"]))
+    return [pair[1] for pair in scored], matched_names
+
+
+def get_document_by_id(conn: sqlite3.Connection, doc_id: int) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_document_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT doc_kind, COUNT(*) AS cnt FROM documents WHERE is_missing = 0 GROUP BY doc_kind"
+    ).fetchall()
+    counts = {"pdf": 0, "excel": 0, "word": 0, "long_video": 0}
+    for r in rows:
+        counts[r["doc_kind"]] = int(r["cnt"])
+    counts["docs_only"] = counts["pdf"] + counts["excel"] + counts["word"]
+    counts["total"] = counts["docs_only"] + counts["long_video"]
+    return counts
+
+
+def list_collection_notes(
+    conn: sqlite3.Connection,
+    *,
+    q: str = "",
+    dir_rel: str | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    clauses = ["is_missing = 0"]
+    params: list[Any] = []
+    if dir_rel is not None:
+        norm = unicodedata.normalize("NFC", dir_rel.replace("\\", "/").strip("/"))
+        clauses.append("dir_rel = ?")
+        params.append(norm)
+    rows = conn.execute(
+        f"SELECT * FROM collection_notes WHERE {' AND '.join(clauses)} ORDER BY dir_rel ASC, rel_path ASC",
+        params,
+    ).fetchall()
+    items = [dict(r) for r in rows]
+    q_norm, alias_sets, matched_names = expand_query_with_aliases(conn, q)
+    if not q_norm:
+        return items, []
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for item in items:
+        s = _score_search_match(
+            q_norm=q_norm,
+            alias_sets=alias_sets,
+            title_norm=normalize_vn(item["collection_label"]),
+            tags_norm="",
+            filename_norm=normalize_vn(item["rel_path"]),
+            collection_norm=normalize_vn(item["collection_label"]),
+            full_blob=build_search_blob([item["collection_label"], item["rel_path"], item["content"]]),
+        )
+        if s > 0:
+            item["_score"] = s
+            scored.append((s, item))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["rel_path"]))
+    return [pair[1] for pair in scored], matched_names
