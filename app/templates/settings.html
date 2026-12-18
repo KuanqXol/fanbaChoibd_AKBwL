@@ -3,21 +3,38 @@
 
 {% block content %}
   <div class="section-bar">
-    <h1 class="section-title" style="font-size:1.6rem;">Kho nguồn, Biệt danh &amp; Sao lưu</h1>
+    <h1 class="section-title" style="font-size:1.6rem;">Kho nguồn, Ảnh bìa &amp; Sao lưu</h1>
     <div class="header-actions">
       <form action="/scan" method="post" data-scan-form>
         <input type="hidden" name="next_url" value="/settings">
-        <button type="submit" class="btn btn-navy">↻ Quét thư mục ngay</button>
+        <button type="submit" class="btn btn-navy btn-sm">↻ Quét thư mục ngay</button>
       </form>
       <form action="/backup" method="post">
         <input type="hidden" name="next_url" value="/settings">
-        <button type="submit" class="btn btn-primary">⬇ Tạo bản sao lưu SQLite</button>
+        <button type="submit" class="btn btn-primary btn-sm">⬇ Tạo bản sao lưu SQLite</button>
       </form>
     </div>
   </div>
 
   <div class="media-detail-grid">
     <div>
+      <div class="panel-card">
+        <h2>Tạo ảnh bìa clip theo đợt nhỏ (không cần FFmpeg)</h2>
+        <p class="field-hint" style="margin:0 0 0.85rem;">
+          Hiện có <strong>{{ poster_video_ready }} / {{ poster_video_total }}</strong> video đã có ảnh bìa trong cache local.
+          Công cụ bên dưới chỉ lấy khung hình rõ cho <strong>clip chưa có ảnh bìa</strong>, không ghi đè ảnh bạn đã chọn thủ công hay ảnh cũ.
+        </p>
+        <div class="header-actions" style="flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" data-batch-posters data-batch-limit="10" {% if not poster_candidates %}disabled{% endif %}>
+            Tạo ảnh bìa cho 10 clip ưu tiên
+          </button>
+          <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" {% if not poster_candidates %}disabled{% endif %}>
+            Đợt 20 clip
+          </button>
+        </div>
+        <div class="batch-progress hidden" data-batch-status role="status" aria-live="polite"></div>
+      </div>
+
       <div class="panel-card">
         <h2>Cấu hình hiện tại</h2>
         <table class="data-table">
@@ -47,7 +64,7 @@
             </tr>
             <tr>
               <th>Ngưỡng lọc file lớn</th>
-              <td>{{ config.max_file_bytes | fmt_size }} (đổi bằng biến môi trường <span class="mono">LUY_AKB_MAX_FILE_BYTES</span> hoặc <span class="mono">config.local.json</span>)</td>
+              <td>{{ config.max_file_bytes | fmt_size }} (đổi qua <span class="mono">LUY_AKB_MAX_FILE_BYTES</span> hoặc <span class="mono">config.local.json</span>)</td>
             </tr>
           </tbody>
         </table>
@@ -61,7 +78,7 @@
               <tr><th>Tổng media khả dụng</th><td><strong>{{ last_scan.total_media }}</strong> ({{ last_scan.video_count }} video MP4, {{ last_scan.image_count }} ảnh)</td></tr>
               <tr><th>Chi tiết lần quét</th><td>+{{ last_scan.new_count }} mới · {{ last_scan.updated_count }} cập nhật · {{ last_scan.unchanged_count }} giữ nguyên · {{ last_scan.missing_count }} tạm thiếu</td></tr>
               <tr><th>Ghép TXT</th><td>{{ last_scan.txt_matched_count }} tệp TXT ghép với media · {{ last_scan.collection_notes_count }} ghi chú cấp thư mục (<span class="mono">1 - note.txt</span>)</td></tr>
-              <tr><th>Tệp bỏ qua</th><td>{{ last_scan.oversized_count }} tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} · {{ last_scan.outside_v1_count }} tệp ngoài phạm vi V1 (Excel/PDF/DOCX…)</td></tr>
+              <tr><th>Tệp bỏ qua</th><td>{{ last_scan.oversized_count }} tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} · {{ last_scan.outside_v1_count }} tệp ngoài phạm vi V1</td></tr>
               <tr><th>Thời gian quét</th><td>{{ last_scan.duration_ms }} ms · {{ last_scan.finished_at }}</td></tr>
             </tbody>
           </table>
@@ -72,7 +89,7 @@
         <div class="panel-card">
           <h2>Tệp vượt ngưỡng {{ config.max_file_bytes | fmt_size }} ({{ oversized | length }})</h2>
           <p class="field-hint" style="margin:0 0 0.75rem;">
-            Các tệp này chỉ được ghi nhận tên và kích thước từ metadata hệ thống, không đọc nội dung và không đưa vào thư viện phát V1.
+            Chỉ ghi nhận tên và kích thước từ metadata hệ thống, không đọc nội dung và không đưa vào thư viện phát V1.
           </p>
           <table class="data-table">
             <thead><tr><th>Đường dẫn</th><th>Kích thước</th></tr></thead>
@@ -175,7 +192,7 @@
       <div class="panel-card">
         <h2>Từ điển biệt danh tìm kiếm ({{ aliases | length }} nhóm)</h2>
         <p class="field-hint" style="margin:0 0 0.75rem;">
-          Tìm một tên bất kỳ trong cùng hàng sẽ tự động tìm thấy tất cả các tên/biệt danh tương ứng (hỗ trợ cả không dấu và <span class="mono">đ → d</span>).
+          Tìm một tên bất kỳ trong cùng hàng sẽ tự động tìm thấy tất cả các biệt danh tương ứng (hỗ trợ không dấu và <span class="mono">đ → d</span>).
         </p>
         <table class="data-table">
           <thead><tr><th>Tên chính</th><th>Biệt danh</th></tr></thead>

@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS media (
     tags_text TEXT NOT NULL DEFAULT '',
     is_favorite INTEGER NOT NULL DEFAULT 0,
     is_missing INTEGER NOT NULL DEFAULT 0,
+    poster_source TEXT NOT NULL DEFAULT '',
+    poster_version INTEGER NOT NULL DEFAULT 0,
+    poster_focus TEXT NOT NULL DEFAULT '50% 25%',
     first_seen_scan INTEGER NOT NULL DEFAULT 1,
     last_seen_scan INTEGER NOT NULL DEFAULT 1,
     first_seen_at TEXT NOT NULL,
@@ -161,9 +164,36 @@ def get_db(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def init_db(db_path: Path) -> None:
+def _migrate_media_poster_columns(conn: sqlite3.Connection, posters_dir: Path | None = None) -> None:
+    """Backward-compatible migration adding poster tracking columns without altering existing data."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(media)").fetchall()}
+    if "poster_source" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_source TEXT NOT NULL DEFAULT ''")
+    if "poster_version" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_version INTEGER NOT NULL DEFAULT 0")
+    if "poster_focus" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_focus TEXT NOT NULL DEFAULT '50% 25%'")
+
+    # Preserve any pre-existing poster files on disk by marking them 'legacy' (or 'image')
+    if posters_dir and posters_dir.exists():
+        rows = conn.execute(
+            "SELECT id, media_type, poster_source, poster_version FROM media WHERE poster_source = ''"
+        ).fetchall()
+        for r in rows:
+            p = posters_dir / f"{r['id']}.jpg"
+            if p.is_file():
+                src = "image" if r["media_type"] == "image" else "legacy"
+                ver = max(1, int(p.stat().st_mtime))
+                conn.execute(
+                    "UPDATE media SET poster_source = ?, poster_version = ? WHERE id = ?",
+                    (src, ver, r["id"]),
+                )
+
+
+def init_db(db_path: Path, posters_dir: Path | None = None) -> None:
     with get_db(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_media_poster_columns(conn, posters_dir=posters_dir)
         seed_default_aliases(conn)
 
 

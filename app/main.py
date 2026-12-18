@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageStat
 
 from app.config import AppConfig, load_config
 from app.db import create_sqlite_backup, get_db, init_db
@@ -22,15 +22,19 @@ from app.seed import seed_initial_posts
 from app.services import (
     get_alias_groups,
     get_collection_stats,
+    get_featured_collections,
     get_last_scan_info,
     get_media_by_id,
     get_post_by_id,
+    get_poster_candidates,
     relink_missing_media,
     save_post,
     search_media,
     search_posts,
     set_manual_txt_link,
     update_media_metadata,
+    update_media_poster_meta,
+    validate_poster_focus,
 )
 from app.text_utils import format_size, parse_saved_blocks, split_tags
 
@@ -77,9 +81,13 @@ def _ensure_image_poster(config: AppConfig, media_row: dict[str, Any]) -> Path |
                 im = im.convert("RGB")
             elif im.mode == "L":
                 im = im.convert("RGB")
-            im.thumbnail((720, 720), Image.Resampling.LANCZOS)
+            is_portrait = im.height > im.width
+            im.thumbnail((960, 960), Image.Resampling.LANCZOS)
             poster.parent.mkdir(parents=True, exist_ok=True)
-            im.save(poster, format="JPEG", quality=84, optimize=True)
+            im.save(poster, format="JPEG", quality=86, optimize=True)
+        focus = "50% 20%" if is_portrait else "50% 35%"
+        with get_db(config.db_path) as conn:
+            update_media_poster_meta(conn, int(media_row["id"]), source="image", focus=focus)
         return poster
     except Exception:
         return None
@@ -88,12 +96,12 @@ def _ensure_image_poster(config: AppConfig, media_row: dict[str, Any]) -> Path |
 def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> FastAPI:
     cfg = config or load_config()
     cfg.ensure_data_dirs()
-    init_db(cfg.db_path)
+    init_db(cfg.db_path, posters_dir=cfg.posters_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         cfg.ensure_data_dirs()
-        init_db(cfg.db_path)
+        init_db(cfg.db_path, posters_dir=cfg.posters_dir)
         if auto_init_scan:
             with get_db(cfg.db_path) as conn:
                 media_cnt = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
@@ -122,7 +130,25 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             return True
         return _poster_path(cfg, int(media_row["id"])).is_file()
 
+    def poster_url_fn(media_row: dict[str, Any] | None) -> str:
+        if not media_row:
+            return ""
+        mid = int(media_row["id"])
+        ver = int(media_row.get("poster_version") or 0)
+        if ver <= 0:
+            p = _poster_path(cfg, mid)
+            if p.is_file():
+                ver = int(p.stat().st_mtime)
+        return f"/media/{mid}/poster?v={ver}" if ver > 0 else f"/media/{mid}/poster"
+
+    def poster_focus_fn(media_row: dict[str, Any] | None) -> str:
+        if not media_row:
+            return "50% 25%"
+        return media_row.get("poster_focus") or "50% 25%"
+
     templates.env.globals["has_poster"] = has_poster_fn
+    templates.env.globals["poster_url"] = poster_url_fn
+    templates.env.globals["poster_focus"] = poster_focus_fn
 
     def _base_context(request: Request, active_nav: str, **extra: Any) -> dict[str, Any]:
         with get_db(cfg.db_path) as conn:
@@ -193,12 +219,27 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
 
         pinned_post = None
         feed_posts = posts
-        if view_status == "published" and not q.strip() and not collection and not tag:
+        is_default_editorial = (
+            view_status == "published" and not q.strip() and not collection and not tag
+        )
+        if is_default_editorial:
             for idx, p in enumerate(posts):
                 if p["is_pinned"]:
                     pinned_post = p
                     feed_posts = posts[:idx] + posts[idx + 1 :]
                     break
+
+        featured_collections: list[dict[str, Any]] = []
+        if is_default_editorial:
+            pinned_cover_id = (
+                pinned_post["cover_media"]["id"]
+                if pinned_post and pinned_post.get("cover_media")
+                else None
+            )
+            with get_db(cfg.db_path) as conn:
+                featured_collections = get_featured_collections(
+                    conn, cfg.posters_dir, exclude_cover_media_id=pinned_cover_id
+                )
 
         return templates.TemplateResponse(
             request,
@@ -208,6 +249,8 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "home",
                 pinned_post=pinned_post,
                 posts=feed_posts,
+                featured_collections=featured_collections,
+                is_default_editorial=is_default_editorial,
                 view_status=view_status,
                 q=q,
                 collection=collection,
@@ -227,6 +270,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         request: Request,
         q: str = Query(default=""),
         group: str = Query(default=""),
+        dir_prefix: str = Query(default="", alias="dir"),
         media_type: str = Query(default=""),
         only_new: int = Query(default=0),
         only_txt: int = Query(default=0),
@@ -237,6 +281,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 conn,
                 q=q,
                 group=group,
+                dir_prefix=dir_prefix,
                 media_type=media_type,
                 only_new=bool(only_new),
                 only_with_txt=bool(only_txt),
@@ -252,6 +297,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             scan_seq = int(
                 (conn.execute("SELECT value FROM app_settings WHERE key = 'scan_seq'").fetchone() or {"value": "1"})["value"]
             )
+            missing_poster_count = len(get_poster_candidates(conn, cfg.posters_dir, limit=200))
 
         return templates.TemplateResponse(
             request,
@@ -264,12 +310,14 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 oversized=oversized,
                 q=q,
                 group=group,
+                dir_prefix=dir_prefix,
                 media_type=media_type,
                 only_new=bool(only_new),
                 only_txt=bool(only_txt),
                 only_missing=bool(only_missing),
                 matched_aliases=matched_aliases,
                 scan_seq=scan_seq,
+                missing_poster_count=missing_poster_count,
             ),
         )
 
@@ -392,29 +440,25 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             post = get_post_by_id(conn, post_id)
             if not post:
                 raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
-            # Related posts (same collection or recent)
-            related = [
-                enrich_post_light(dict(r))
-                for r in conn.execute(
-                    """
-                    SELECT id, title, summary, collection_label, status, published_at, event_date
-                    FROM posts
-                    WHERE status = 'published' AND id != ?
-                    ORDER BY (CASE WHEN collection_label = ? THEN 0 ELSE 1 END), COALESCE(published_at, updated_at) DESC
-                    LIMIT 4
-                    """,
-                    (post_id, post["collection_label"]),
-                ).fetchall()
-            ]
+            # Related posts (enriched with cover_media so cards can show real thumbnails evenly!)
+            related_rows = conn.execute(
+                """
+                SELECT p.*
+                FROM posts p
+                WHERE p.status = 'published' AND p.id != ?
+                ORDER BY (CASE WHEN p.collection_label = ? THEN 0 ELSE 1 END), COALESCE(p.published_at, p.updated_at) DESC
+                LIMIT 4
+                """,
+                (post_id, post["collection_label"]),
+            ).fetchall()
+            from app.services import enrich_post
+            related = [enrich_post(conn, dict(r)) for r in related_rows]
 
         return templates.TemplateResponse(
             request,
             "post_detail.html",
             _base_context(request, "home", post=post, related_posts=related),
         )
-
-    def enrich_post_light(row: dict[str, Any]) -> dict[str, Any]:
-        return row
 
     @app.get("/posts/{post_id}/edit", response_class=HTMLResponse)
     def edit_post_page(request: Request, post_id: int):
@@ -505,6 +549,17 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                     "SELECT * FROM media WHERE is_missing = 1 ORDER BY rel_path ASC"
                 ).fetchall()
             ]
+            poster_candidates = get_poster_candidates(conn, cfg.posters_dir, limit=24)
+            poster_video_total = conn.execute(
+                "SELECT COUNT(*) FROM media WHERE media_type = 'video' AND is_missing = 0"
+            ).fetchone()[0]
+            poster_video_ready = sum(
+                1
+                for r in conn.execute(
+                    "SELECT id FROM media WHERE media_type = 'video' AND is_missing = 0"
+                ).fetchall()
+                if _poster_path(cfg, int(r["id"])).is_file()
+            )
 
         backups = []
         if cfg.backups_dir.exists():
@@ -523,6 +578,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 manual_links=manual_links,
                 aliases=aliases,
                 missing_media=missing_media,
+                poster_candidates=poster_candidates,
+                poster_video_total=poster_video_total,
+                poster_video_ready=poster_video_ready,
                 backups=backups,
                 source_accessible=cfg.source_dir.exists() and cfg.source_dir.is_dir(),
             ),
@@ -777,7 +835,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         )
 
     @app.get("/media/{media_id}/poster")
-    def serve_media_poster(media_id: int):
+    def serve_media_poster(request: Request, media_id: int):
         with get_db(cfg.db_path) as conn:
             row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
         if not row:
@@ -788,31 +846,106 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             poster = _ensure_image_poster(cfg, item)
         if not poster or not poster.is_file():
             raise HTTPException(status_code=404, detail="Chưa có ảnh xem trước.")
+        cache_header = (
+            "public, max-age=31536000, immutable"
+            if request.query_params.get("v")
+            else "no-cache"
+        )
         return FileResponse(
             path=poster,
             media_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers={"Cache-Control": cache_header},
+        )
+
+    @app.get("/api/posters/candidates")
+    def api_poster_candidates(limit: int = Query(default=10, ge=1, le=24)):
+        with get_db(cfg.db_path) as conn:
+            items = get_poster_candidates(conn, cfg.posters_dir, limit=limit)
+        return JSONResponse(
+            {
+                "items": [
+                    {
+                        "id": m["id"],
+                        "display_title": m["display_title"],
+                        "collection_label": m["collection_label"],
+                        "file_url": f"/media/{m['id']}/file",
+                        "size_fmt": format_size(m["size_bytes"]),
+                    }
+                    for m in items
+                ]
+            }
         )
 
     @app.post("/api/media/{media_id}/poster")
-    async def upload_media_poster(media_id: int, file: UploadFile):
+    async def upload_media_poster(
+        media_id: int,
+        file: UploadFile = File(...),
+        source: str = Form(default="manual"),
+        focus: str = Form(default=""),
+    ):
+        clean_source = "auto" if source.strip().lower() == "auto" else "manual"
         with get_db(cfg.db_path) as conn:
-            row = conn.execute("SELECT id FROM media WHERE id = ?", (media_id,)).fetchone()
+            row = conn.execute(
+                "SELECT id, media_type, poster_source, poster_version, poster_focus FROM media WHERE id = ?",
+                (media_id,),
+            ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+
+        dest = _poster_path(cfg, media_id)
+        # Strict precedence: auto capture NEVER overwrites an existing manual, legacy, or auto poster
+        if clean_source == "auto" and dest.is_file():
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "existing_poster",
+                    "poster_source": row["poster_source"] or "legacy",
+                    "poster_version": int(row["poster_version"] or 0),
+                    "poster_url": f"/media/{media_id}/poster?v={int(row['poster_version'] or 0)}",
+                }
+            )
+
         raw = await file.read()
-        if len(raw) > 2 * 1024 * 1024:
+        if len(raw) > 3 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Ảnh poster quá lớn.")
         try:
             with Image.open(io.BytesIO(raw)) as im:
-                im = im.convert("RGB")
-                im.thumbnail((720, 720), Image.Resampling.LANCZOS)
-                dest = _poster_path(cfg, media_id)
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                # Reject pure-black / flat fade-in frames for automatic captures
+                if clean_source == "auto":
+                    stat = ImageStat.Stat(im.convert("L"))
+                    if stat.mean[0] < 12.0 and stat.stddev[0] < 8.0:
+                        return JSONResponse(
+                            {"ok": False, "skipped": True, "reason": "dark_frame"},
+                            status_code=200,
+                        )
+                is_portrait = im.height > im.width
+                im.thumbnail((960, 960), Image.Resampling.LANCZOS)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                im.save(dest, format="JPEG", quality=82, optimize=True)
+                im.save(dest, format="JPEG", quality=86, optimize=True)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Ảnh không hợp lệ: {exc}") from exc
-        return JSONResponse({"ok": True, "poster_url": f"/media/{media_id}/poster"})
+
+        resolved_focus = (
+            validate_poster_focus(focus)
+            if focus.strip()
+            else ("50% 20%" if is_portrait else "50% 35%")
+        )
+        with get_db(cfg.db_path) as conn:
+            new_ver = update_media_poster_meta(
+                conn, media_id, source=clean_source, focus=resolved_focus
+            )
+        return JSONResponse(
+            {
+                "ok": True,
+                "skipped": False,
+                "poster_url": f"/media/{media_id}/poster?v={new_ver}",
+                "poster_version": new_ver,
+                "poster_source": clean_source,
+                "poster_focus": resolved_focus,
+            }
+        )
 
     @app.post("/api/media/{media_id}/reveal")
     def reveal_media_in_explorer(request: Request, media_id: int):

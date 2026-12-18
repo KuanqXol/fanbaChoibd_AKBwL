@@ -45,8 +45,8 @@ Hoặc chạy trực tiếp bằng uvicorn:
 
 - **Kho media nguồn (chỉ đọc):** lấy từ `source_dir` trong cấu hình local, mặc định là thư mục `AKB48` trong thư mục người dùng.
 - **Thư mục dữ liệu riêng của ứng dụng:** mặc định `%LOCALAPPDATA%\LuyAKB` (ví dụ `C:\Users\<tên>\AppData\Local\LuyAKB`)
-  - `luy_akb.db` — cơ sở dữ liệu SQLite (bài viết, danh mục, biệt danh, yêu thích, ghép tay).
-  - `cache\posters\` — ảnh xem trước (có thể xóa và tự tạo lại bất cứ lúc nào).
+  - `luy_akb.db` — cơ sở dữ liệu SQLite (bài viết, danh mục, biệt danh, yêu thích, ghép tay, metadata nguồn/phiên bản/căn khung poster).
+  - `cache\posters\` — ảnh xem trước cho ảnh và clip (có thể xóa và tạo lại; ảnh chọn thủ công qua **Đặt khung hình làm ảnh bìa** luôn được ưu tiên giữ khi quét lại và không bị tự động ghi đè).
   - `backups\` — các bản sao lưu SQLite tạo bằng SQLite Online Backup API.
 - **Ngưỡng lọc tệp lớn mặc định:** `1 GiB` (`1073741824` bytes). Các tệp vượt ngưỡng chỉ được ghi nhận tên và dung lượng, không đọc nội dung và không đưa vào thư viện phát V1.
 

@@ -5,297 +5,288 @@
   {% if matched_aliases %}
     <div class="banner banner-ok">
       <span>Đang mở rộng tìm kiếm theo biệt danh: <strong>{{ matched_aliases | join(', ') }}</strong></span>
-      <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Xem toàn bộ kết quả trong Thư viện →</a>
+      <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Xem toàn bộ trong Thư viện →</a>
     </div>
   {% endif %}
 
-  {% if pinned_post %}
-    <article class="hero-card" aria-label="Bài ghim nổi bật">
-      <a class="hero-media" href="/posts/{{ pinned_post.id }}">
+  {# =====================================================================
+     TIER 1: BÀI GHIM (Only in default editorial view)
+     ===================================================================== #}
+  {% if is_default_editorial and pinned_post %}
+    <article class="hero-editorial" aria-label="Bài ghim nổi bật">
+      <a class="hero-editorial-media" href="/posts/{{ pinned_post.id }}">
         <div class="poster-frame">
           {% if pinned_post.cover_media and has_poster(pinned_post.cover_media) %}
-            <img src="/media/{{ pinned_post.cover_media.id }}/poster" alt="{{ pinned_post.title }}">
+            <img
+              src="{{ poster_url(pinned_post.cover_media) }}"
+              alt="{{ pinned_post.title }}"
+              width="720"
+              height="450"
+              fetchpriority="high"
+              decoding="async"
+              style="--poster-focus: {{ poster_focus(pinned_post.cover_media) }};"
+            >
           {% else %}
-            <div class="poster-placeholder">
-              <div class="poster-top">
-                <span>Bài ghim</span>
-                <span>{{ pinned_post.collection_label or 'Nhật ký' }}</span>
-              </div>
-              <div class="poster-title">{{ pinned_post.title }}</div>
-              <div class="poster-bottom">
-                <span>{{ pinned_post.video_count }} clip · {{ pinned_post.image_count }} ảnh</span>
-              </div>
+            <div class="poster-empty">
+              <span class="poster-empty-icon" aria-hidden="true">▶</span>
+              <span class="poster-empty-label">Chưa có ảnh bìa</span>
             </div>
           {% endif %}
-          {% if pinned_post.media_items %}
-            <span class="play-chip">{{ pinned_post.media_items | length }} mục</span>
+          {% if pinned_post.media_items | length > 1 %}
+            <span class="media-corner-tag">Album · {{ pinned_post.media_items | length }} mục</span>
           {% endif %}
         </div>
       </a>
 
-      <div class="hero-body">
-        <div class="hero-eyebrow">
-          <span class="badge badge-accent">★ Bài ghim</span>
+      <div class="hero-editorial-copy">
+        <div class="kicker">
+          <span class="kicker-accent">Bài ghim</span>
           {% if pinned_post.collection_label %}
-            <span class="badge">{{ pinned_post.collection_label }}</span>
+            <span class="kicker-sep">·</span>
+            <span>{{ pinned_post.collection_label }}</span>
           {% endif %}
           {% if pinned_post.event_date %}
-            <span class="badge">Sự kiện: {{ pinned_post.event_date | fmt_date }}</span>
+            <span class="kicker-sep">·</span>
+            <span>{{ pinned_post.event_date | fmt_date }}</span>
           {% endif %}
         </div>
 
-        <h1 class="hero-title">
+        <h1 class="hero-editorial-title">
           <a href="/posts/{{ pinned_post.id }}">{{ pinned_post.title }}</a>
         </h1>
 
         {% if pinned_post.summary %}
-          <p class="hero-summary">{{ pinned_post.summary }}</p>
+          <p class="hero-editorial-lead">{{ pinned_post.summary }}</p>
         {% elif pinned_post.body %}
-          <p class="hero-summary">{{ pinned_post.body[:200] }}{% if pinned_post.body|length > 200 %}…{% endif %}</p>
+          <p class="hero-editorial-lead">{{ pinned_post.body[:190] }}{% if pinned_post.body|length > 190 %}…{% endif %}</p>
         {% endif %}
 
-        {% if pinned_post.tags %}
-          <div class="tag-list">
-            {% for t in pinned_post.tags[:6] %}
-              <a class="tag-pill" href="/?tag={{ t | urlencode }}">#{{ t }}</a>
-            {% endfor %}
-          </div>
-        {% endif %}
-
-        <div class="hero-meta">
-          {% if pinned_post.published_at %}
-            <span>Đăng nhật ký: {{ pinned_post.published_at | fmt_date }}</span>
+        <div class="hero-editorial-actions">
+          <a class="btn btn-navy" href="/posts/{{ pinned_post.id }}">Đọc bài →</a>
+          {% if pinned_post.video_count or pinned_post.image_count %}
+            <span class="field-hint">
+              {% if pinned_post.video_count %}{{ pinned_post.video_count }} clip{% endif %}
+              {% if pinned_post.video_count and pinned_post.image_count %} · {% endif %}
+              {% if pinned_post.image_count %}{{ pinned_post.image_count }} ảnh{% endif %}
+            </span>
           {% endif %}
-          {% if pinned_post.video_count %}
-            <span>{{ pinned_post.video_count }} clip</span>
-          {% endif %}
-          {% if pinned_post.image_count %}
-            <span>{{ pinned_post.image_count }} ảnh</span>
-          {% endif %}
-        </div>
-
-        <div class="header-actions" style="margin-top:0.25rem;">
-          <a class="btn btn-navy" href="/posts/{{ pinned_post.id }}">Mở đọc bài →</a>
-          <a class="btn" href="/posts/{{ pinned_post.id }}/edit">Biên tập</a>
         </div>
       </div>
     </article>
   {% endif %}
 
-  <div class="home-layout">
-    <section aria-label="Danh sách bài viết">
+  {# =====================================================================
+     TIER 2: BỘ SƯU TẬP (Max 3 real collections with real imagery)
+     ===================================================================== #}
+  {% if is_default_editorial and featured_collections %}
+    <section class="editorial-section" aria-label="Bộ sưu tập">
       <div class="section-bar">
-        <h2 class="section-title">
-          {% if q %}
-            Kết quả cho “{{ q }}”
-          {% elif collection %}
-            Chuyên mục: {{ collection }}
-          {% elif tag %}
-            Thẻ: #{{ tag }}
-          {% elif view_status == 'draft' %}
-            Bản nháp đang viết
-          {% else %}
-            Nhật ký gần đây
-          {% endif %}
-        </h2>
-
-        <div class="tab-strip" role="tablist">
-          <a class="tab-item {% if view_status == 'published' %}is-active{% endif %}" href="/{% if q %}?q={{ q | urlencode }}{% endif %}">
-            Đã đăng ({{ nav_counts.published }})
-          </a>
-          <a class="tab-item {% if view_status == 'draft' %}is-active{% endif %}" href="/?status=draft{% if q %}&q={{ q | urlencode }}{% endif %}">
-            Nháp ({{ nav_counts.drafts }})
-          </a>
-        </div>
+        <h2 class="section-kicker-title">Bộ sưu tập</h2>
+        <a class="field-hint" href="/library">Mở toàn bộ Thư viện ({{ nav_counts.media }}) →</a>
       </div>
 
-      {% if q or collection or tag %}
-        <div style="margin-bottom:1rem;">
-          <a class="btn btn-sm" href="/">✕ Bỏ bộ lọc</a>
-          {% if q %}
-            <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Tìm “{{ q }}” trong Thư viện ({{ related_media | length }}+)</a>
-          {% endif %}
-        </div>
-      {% endif %}
-
-      {% if posts %}
-        <div class="post-list">
-          {% for post in posts %}
-            <article class="post-card {% if not post.cover_media %}is-text-only{% endif %}">
-              {% if post.cover_media %}
-                <a href="/posts/{{ post.id }}">
-                  <div class="poster-frame">
-                    {% if has_poster(post.cover_media) %}
-                      <img src="/media/{{ post.cover_media.id }}/poster" alt="{{ post.title }}">
-                    {% else %}
-                      <div class="poster-placeholder {% if post.cover_media.is_missing %}is-image-missing{% endif %}">
-                        <div class="poster-top">
-                          <span>{{ 'Ảnh' if post.cover_media.media_type == 'image' else 'Clip' }}</span>
-                          <span>{{ post.cover_media.size_bytes | fmt_size }}</span>
-                        </div>
-                        <div class="poster-title">{{ post.title }}</div>
-                        <div class="poster-bottom">
-                          <span>{{ post.collection_label or post.cover_media.collection_label }}</span>
-                        </div>
-                      </div>
-                    {% endif %}
-                    {% if post.media_items | length > 1 %}
-                      <span class="play-chip">{{ post.media_items | length }} mục</span>
-                    {% elif post.video_count %}
-                      <span class="play-chip">▶ Clip</span>
-                    {% endif %}
-                  </div>
-                </a>
+      <div class="collections-grid count-{{ featured_collections | length }}">
+        {% for col in featured_collections %}
+          <a class="collection-card" href="{{ col.url }}">
+            <div class="poster-frame">
+              {% if col.cover_media and has_poster(col.cover_media) %}
+                <img
+                  src="{{ poster_url(col.cover_media) }}"
+                  alt="{{ col.title }}"
+                  width="480"
+                  height="300"
+                  loading="lazy"
+                  decoding="async"
+                  style="--poster-focus: {{ poster_focus(col.cover_media) }};"
+                >
+              {% else %}
+                <div class="poster-empty">
+                  <span class="poster-empty-icon" aria-hidden="true">▶</span>
+                  <span class="poster-empty-label">Chưa có ảnh bìa</span>
+                </div>
               {% endif %}
+            </div>
+            <div class="collection-card-head">
+              <h3 class="collection-card-title">{{ col.title }}</h3>
+              <span class="collection-card-count">{{ col.count_label }}</span>
+            </div>
+            <p class="collection-card-desc">{{ col.subtitle }}</p>
+          </a>
+        {% endfor %}
+      </div>
+    </section>
+  {% endif %}
 
-              <div style="display:flex;flex-direction:column;gap:0.35rem;">
-                <div class="media-card-meta">
-                  {% if post.status == 'draft' %}
-                    <span class="badge badge-warn">Nháp</span>
-                  {% endif %}
-                  {% if post.is_pinned %}
-                    <span class="badge badge-accent">★ Ghim</span>
-                  {% endif %}
-                  {% if post.collection_label %}
-                    <span class="badge">{{ post.collection_label }}</span>
-                  {% endif %}
-                  {% if post.event_date %}
-                    <span>Sự kiện {{ post.event_date | fmt_date }}</span>
+  {# =====================================================================
+     TIER 3: NHẬT KÝ GẦN ĐÂY (or Search / Filter / Draft primary results)
+     ===================================================================== #}
+  <section class="editorial-section" aria-label="Danh sách nhật ký">
+    <div class="section-bar">
+      <h2 class="section-title">
+        {% if q %}
+          Kết quả cho “{{ q }}”
+        {% elif collection %}
+          Chuyên mục: {{ collection }}
+        {% elif tag %}
+          Thẻ: #{{ tag }}
+        {% elif view_status == 'draft' %}
+          Bản nháp đang viết
+        {% else %}
+          Nhật ký gần đây
+        {% endif %}
+      </h2>
+
+      <div class="tab-strip" role="tablist" aria-label="Lọc trạng thái bài viết">
+        <a class="tab-item {% if view_status == 'published' %}is-active{% endif %}" href="/{% if q %}?q={{ q | urlencode }}{% endif %}">
+          Đã đăng ({{ nav_counts.published }})
+        </a>
+        <a class="tab-item {% if view_status == 'draft' %}is-active{% endif %}" href="/?status=draft{% if q %}&q={{ q | urlencode }}{% endif %}">
+          Nháp ({{ nav_counts.drafts }})
+        </a>
+      </div>
+    </div>
+
+    {% if q or collection or tag %}
+      <div style="margin-bottom:1.2rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
+        <a class="btn btn-sm" href="/">✕ Bỏ bộ lọc</a>
+        {% if q %}
+          <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Tìm “{{ q }}” trong Thư viện ({{ related_media | length }}+)</a>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if posts %}
+      <div class="journal-grid">
+        {% for post in posts %}
+          {% set post_has_img = post.cover_media and has_poster(post.cover_media) %}
+          <article class="journal-card {% if not post_has_img %}is-text-only{% endif %}">
+            {% if post_has_img %}
+              <a href="/posts/{{ post.id }}">
+                <div class="poster-frame">
+                  <img
+                    src="{{ poster_url(post.cover_media) }}"
+                    alt="{{ post.title }}"
+                    width="560"
+                    height="350"
+                    loading="lazy"
+                    decoding="async"
+                    style="--poster-focus: {{ poster_focus(post.cover_media) }};"
+                  >
+                  {% if post.media_items | length > 1 %}
+                    <span class="media-corner-tag">{{ post.media_items | length }} mục</span>
+                  {% elif post.video_count %}
+                    <span class="media-corner-tag">▶ Clip</span>
                   {% endif %}
                 </div>
+              </a>
+            {% endif %}
 
-                <h3 class="post-card-title">
-                  <a href="/posts/{{ post.id }}">{{ post.title }}</a>
-                </h3>
+            <div class="kicker">
+              {% if post.status == 'draft' %}
+                <span class="kicker-accent">Bản nháp</span>
+                <span class="kicker-sep">·</span>
+              {% endif %}
+              {% if post.collection_label %}
+                <span>{{ post.collection_label }}</span>
+              {% else %}
+                <span>Nhật ký</span>
+              {% endif %}
+              {% if post.event_date %}
+                <span class="kicker-sep">·</span>
+                <span>{{ post.event_date | fmt_date }}</span>
+              {% elif post.published_at %}
+                <span class="kicker-sep">·</span>
+                <span>{{ post.published_at | fmt_date }}</span>
+              {% endif %}
+            </div>
 
-                {% if post.summary %}
-                  <p class="post-card-excerpt">{{ post.summary }}</p>
-                {% elif post.body %}
-                  <p class="post-card-excerpt">{{ post.body }}</p>
-                {% elif post.saved_notes %}
-                  <p class="post-card-excerpt">{{ post.saved_notes }}</p>
+            <h3 class="journal-card-title">
+              <a href="/posts/{{ post.id }}">{{ post.title }}</a>
+            </h3>
+
+            {% if post.summary %}
+              <p class="journal-card-excerpt">{{ post.summary }}</p>
+            {% elif post.body %}
+              <p class="journal-card-excerpt">{{ post.body }}</p>
+            {% elif post.saved_notes %}
+              <p class="journal-card-excerpt">{{ post.saved_notes }}</p>
+            {% endif %}
+
+            <div class="journal-card-foot">
+              <span>
+                {% if post.media_items | length > 1 %}
+                  Album {{ post.media_items | length }} mục
+                {% elif post.video_count %}
+                  1 clip
+                {% elif post.image_count %}
+                  1 ảnh
+                {% else %}
+                  Ghi chép
                 {% endif %}
+              </span>
+              <div class="header-actions">
+                <form action="/posts/{{ post.id }}/favorite" method="post">
+                  <input type="hidden" name="next_url" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+                  <button type="submit" class="btn btn-sm btn-ghost btn-fav {% if post.is_favorite %}is-active{% endif %}" title="Lưu yêu thích" aria-label="Lưu yêu thích">
+                    {% if post.is_favorite %}♥{% else %}♡{% endif %}
+                  </button>
+                </form>
+                <a class="btn btn-sm" href="/posts/{{ post.id }}">Đọc bài</a>
+              </div>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h3>{% if q %}Không tìm thấy bài viết khớp “{{ q }}”{% else %}Chưa có bài viết nào ở mục này{% endif %}</h3>
+        <p>Bạn có thể mở Thư viện để chọn một clip có sẵn, viết một câu cảm nghĩ rồi bấm “Đưa lên nhật ký”.</p>
+        <div class="header-actions" style="justify-content:center;">
+          <a class="btn btn-primary" href="/library">Mở Thư viện clip</a>
+          <a class="btn" href="/posts/new">Soạn bài mới</a>
+        </div>
+      </div>
+    {% endif %}
 
-                {% if post.tags %}
-                  <div class="tag-list" style="margin-bottom:0.3rem;">
-                    {% for t in post.tags[:5] %}
-                      <a class="tag-pill" href="/?tag={{ t | urlencode }}">#{{ t }}</a>
-                    {% endfor %}
-                  </div>
-                {% endif %}
-
-                <div class="post-card-foot">
-                  <span>
-                    {% if post.published_at %}Đăng {{ post.published_at | fmt_date }}{% else %}Cập nhật {{ post.updated_at | fmt_date }}{% endif %}
-                    {% if post.source_credit %} · {{ post.source_credit }}{% endif %}
-                  </span>
-                  <div class="header-actions">
-                    <form action="/posts/{{ post.id }}/favorite" method="post">
-                      <input type="hidden" name="next_url" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
-                      <button type="submit" class="btn btn-sm btn-fav {% if post.is_favorite %}is-active{% endif %}" title="Lưu yêu thích">
-                        {% if post.is_favorite %}♥ Đã lưu{% else %}♡ Lưu{% endif %}
-                      </button>
-                    </form>
-                    <a class="btn btn-sm" href="/posts/{{ post.id }}">Đọc</a>
-                  </div>
+    {% if q and related_media %}
+      <div style="margin-top:2.4rem;">
+        <div class="section-bar">
+          <h2 class="section-title">Clip &amp; ảnh khớp “{{ q }}” trong Thư viện</h2>
+          <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Xem tất cả →</a>
+        </div>
+        <div class="media-grid">
+          {% for item in related_media %}
+            <article class="media-card">
+              <a href="/media/{{ item.id }}">
+                <div class="poster-frame">
+                  {% if has_poster(item) %}
+                    <img
+                      src="{{ poster_url(item) }}"
+                      alt="{{ item.display_title }}"
+                      loading="lazy"
+                      decoding="async"
+                      style="--poster-focus: {{ poster_focus(item) }};"
+                    >
+                  {% else %}
+                    <div class="poster-empty {% if item.is_missing %}is-missing{% endif %}">
+                      <span class="poster-empty-icon" aria-hidden="true">{{ '!' if item.is_missing else '▶' }}</span>
+                      <span class="poster-empty-label">{{ 'Tệp tạm thiếu' if item.is_missing else 'Chưa có ảnh bìa' }}</span>
+                    </div>
+                  {% endif %}
+                </div>
+              </a>
+              <div class="media-card-body">
+                <h4 class="media-card-title"><a href="/media/{{ item.id }}">{{ item.display_title }}</a></h4>
+                <div class="media-card-sub">{{ item.collection_label }}</div>
+                <div class="media-card-actions">
+                  <a class="btn btn-sm" href="/media/{{ item.id }}">Mở xem</a>
+                  <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">Viết bài</a>
                 </div>
               </div>
             </article>
           {% endfor %}
         </div>
-      {% else %}
-        <div class="empty-state">
-          <h3>{% if q %}Không tìm thấy bài viết khớp “{{ q }}”{% else %}Chưa có bài viết nào ở mục này{% endif %}</h3>
-          <p>Bạn có thể mở Thư viện để chọn một clip có sẵn, viết một câu cảm nghĩ rồi bấm “Đưa lên nhật ký”.</p>
-          <div class="header-actions" style="justify-content:center;">
-            <a class="btn btn-primary" href="/library">Mở Thư viện clip</a>
-            <a class="btn" href="/posts/new">Soạn bài mới</a>
-          </div>
-        </div>
-      {% endif %}
-
-      {% if q and related_media %}
-        <div style="margin-top:2rem;">
-          <div class="section-bar">
-            <h2 class="section-title">Clip &amp; ảnh khớp “{{ q }}” trong Thư viện</h2>
-            <a class="btn btn-sm" href="/library?q={{ q | urlencode }}">Xem tất cả →</a>
-          </div>
-          <div class="media-grid">
-            {% for item in related_media %}
-              <div class="media-card">
-                <div class="media-card-body">
-                  <div class="media-card-meta">
-                    <span class="badge">{{ item.collection_label }}</span>
-                    <span>{{ item.size_bytes | fmt_size }}</span>
-                  </div>
-                  <h4 class="media-card-title"><a href="/media/{{ item.id }}">{{ item.display_title }}</a></h4>
-                  <div class="media-card-actions">
-                    <a class="btn btn-sm" href="/media/{{ item.id }}">Xem</a>
-                    <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">Viết bài</a>
-                  </div>
-                </div>
-              </div>
-            {% endfor %}
-          </div>
-        </div>
-      {% endif %}
-    </section>
-
-    <aside class="sidebar-stack" aria-label="Điều hướng nhanh">
-      <div class="side-card">
-        <h3>Quét kho Drive &amp; viết nhanh</h3>
-        <p class="field-hint" style="margin:0 0 0.8rem;">
-          Thả clip hoặc tệp TXT vào thư mục <em>lụy AKB</em> rồi bấm quét để thấy ngay trong thư viện.
-        </p>
-        <div class="form-stack" style="gap:0.5rem;">
-          <form action="/scan" method="post" data-scan-form>
-            <input type="hidden" name="next_url" value="/library?only_new=1">
-            <button type="submit" class="btn btn-navy" style="width:100%;">↻ Quét thư mục ngay</button>
-          </form>
-          <a class="btn btn-primary" href="/posts/new" style="width:100%;">✎ Mở trình soạn bài</a>
-        </div>
       </div>
-
-      {% if post_collections %}
-        <div class="side-card">
-          <h3>Nhóm bài viết</h3>
-          <ul class="side-list">
-            <li>
-              <a href="/" class="{% if not collection %}is-active{% endif %}">
-                <span>Tất cả Nhật ký</span>
-                <span>{{ nav_counts.published }}</span>
-              </a>
-            </li>
-            {% for col in post_collections %}
-              <li>
-                <a href="/?collection={{ col.collection_label | urlencode }}" class="{% if collection == col.collection_label %}is-active{% endif %}">
-                  <span>{{ col.collection_label }}</span>
-                  <span>{{ col.cnt }}</span>
-                </a>
-              </li>
-            {% endfor %}
-          </ul>
-        </div>
-      {% endif %}
-
-      {% if recent_media %}
-        <div class="side-card">
-          <h3>Mới thêm vào kho</h3>
-          <ul class="side-list">
-            {% for m in recent_media %}
-              <li>
-                <a href="/media/{{ m.id }}">
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ m.display_title }}</span>
-                  <span class="field-hint">{{ 'Ảnh' if m.media_type == 'image' else 'Clip' }}</span>
-                </a>
-              </li>
-            {% endfor %}
-          </ul>
-          <div style="margin-top:0.65rem;">
-            <a class="btn btn-sm" href="/library" style="width:100%;">Mở toàn bộ Thư viện →</a>
-          </div>
-        </div>
-      {% endif %}
-    </aside>
-  </div>
+    {% endif %}
+  </section>
 {% endblock %}

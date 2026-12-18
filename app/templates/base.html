@@ -30,9 +30,6 @@
         <a class="nav-link {% if active_nav == 'saved' %}is-active{% endif %}" href="/saved">
           Đã lưu <span class="nav-count">{{ nav_counts.saved_posts + nav_counts.saved_media }}</span>
         </a>
-        <a class="nav-link {% if active_nav == 'settings' %}is-active{% endif %}" href="/settings">
-          Kho &amp; Sao lưu
-        </a>
       </nav>
 
       <form class="header-search" action="{% if active_nav == 'library' %}/library{% else %}/{% endif %}" method="get" role="search">
@@ -40,7 +37,7 @@
           type="search"
           name="q"
           value="{{ q|default('') }}"
-          placeholder="Tìm clip, bài, biệt danh… (phím /)"
+          placeholder="Tìm bài, clip, biệt danh… (phím /)"
           aria-label="Tìm kiếm trong Lụy AKB"
           data-global-search
         >
@@ -74,15 +71,18 @@
 
   <footer class="site-footer">
     <div class="footer-inner">
-      <span><strong>Lụy AKB</strong> · Blog cá nhân chạy cục bộ (127.0.0.1) · Kho nguồn chỉ đọc</span>
-      <span>
-        {% if last_scan %}
-          Lần quét gần nhất: {{ last_scan.total_media }} mục khả dụng
-          {% if last_scan.oversized_count %} · {{ last_scan.oversized_count }} tệp &gt; 1 GB ngoài V1{% endif %}
-        {% else %}
-          Chưa quét kho nguồn
-        {% endif %}
-      </span>
+      <span><strong>Lụy AKB</strong> · Nhật ký cá nhân chạy cục bộ (127.0.0.1)</span>
+      <div class="footer-links">
+        <a href="/settings">Kho &amp; Sao lưu</a>
+        <span>
+          {% if last_scan %}
+            {{ last_scan.total_media }} mục khả dụng
+            {% if last_scan.oversized_count %} · {{ last_scan.oversized_count }} tệp &gt; 1 GB ngoài V1{% endif %}
+          {% else %}
+            Chưa quét kho nguồn
+          {% endif %}
+        </span>
+      </div>
     </div>
   </footer>
 

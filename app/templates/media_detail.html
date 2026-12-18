@@ -2,12 +2,13 @@
 {% block title %}{{ item.display_title }} · Thư viện{% endblock %}
 
 {% block content %}
-  <div style="margin-bottom:1rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
-    <a class="btn btn-sm" href="/library">← Quay lại Thư viện</a>
+  {% set item_has_poster = has_poster(item) %}
+  <div class="article-top-bar">
+    <a class="btn btn-sm btn-ghost" href="/library">← Quay lại Thư viện</a>
     <div class="header-actions">
       <form action="/media/{{ item.id }}/favorite" method="post">
-        <button type="submit" class="btn btn-sm btn-fav {% if item.is_favorite %}is-active{% endif %}">
-          {% if item.is_favorite %}♥ Đã lưu yêu thích{% else %}♡ Lưu yêu thích{% endif %}
+        <button type="submit" class="btn btn-sm btn-ghost btn-fav {% if item.is_favorite %}is-active{% endif %}">
+          {% if item.is_favorite %}♥ Đã lưu{% else %}♡ Lưu yêu thích{% endif %}
         </button>
       </form>
       <a class="btn btn-sm btn-primary" href="/posts/new?media_id={{ item.id }}">✎ Tạo bài từ mục này</a>
@@ -28,16 +29,14 @@
     <div>
       <div class="media-stage" style="margin-bottom:1.25rem;">
         <div class="stage-header">
-          <div>
-            <span class="badge">{{ item.collection_label }}</span>
-            <span class="badge">{{ item.ext | upper }} · {{ item.size_bytes | fmt_size }}</span>
+          <div class="kicker">
+            <span>{{ item.collection_label }}</span>
+            <span class="kicker-sep">·</span>
+            <span>{{ item.ext | upper }} · {{ item.size_bytes | fmt_size }}</span>
           </div>
           <div class="header-actions">
-            {% if item.media_type == 'video' and not item.is_missing %}
-              <button type="button" class="btn btn-sm" data-capture-poster="{{ item.id }}">Đặt khung hình làm ảnh bìa</button>
-            {% endif %}
             {% if not item.is_missing %}
-              <button type="button" class="btn btn-sm" data-reveal-media="{{ item.id }}">Mở thư mục chứa tệp</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-reveal-media="{{ item.id }}">Mở thư mục gốc</button>
             {% endif %}
           </div>
         </div>
@@ -52,10 +51,11 @@
             <video
               controls
               preload="metadata"
+              {% if item_has_poster %}poster="{{ poster_url(item) }}"{% endif %}
               src="/media/{{ item.id }}/file"
               data-player="1"
               data-media-id="{{ item.id }}"
-              data-needs-poster="{{ '0' if has_poster(item) else '1' }}"
+              data-needs-poster="{{ '0' if item_has_poster else '1' }}"
             ></video>
           {% else %}
             <img src="/media/{{ item.id }}/file" alt="{{ item.display_title }}">
@@ -68,6 +68,52 @@
             <p>Tệp gốc vẫn nguyên vẹn trong kho Drive: <span class="mono">{{ item.rel_path }}</span>. Bạn có thể mở thư mục gốc để xem bằng VLC / PotPlayer.</p>
             <button type="button" class="btn btn-sm btn-primary" data-reveal-media="{{ item.id }}">Mở tệp gốc trong Explorer</button>
           </div>
+
+          <div class="poster-preview-mini" data-poster-studio="{{ item.id }}">
+            <div class="poster-frame">
+              {% if item_has_poster %}
+                <img
+                  src="{{ poster_url(item) }}"
+                  alt="Ảnh bìa hiện tại của {{ item.display_title }}"
+                  data-poster-preview-img="{{ item.id }}"
+                  style="--poster-focus: {{ poster_focus(item) }};"
+                >
+              {% else %}
+                <img
+                  src=""
+                  alt=""
+                  class="hidden"
+                  data-poster-preview-img="{{ item.id }}"
+                  style="--poster-focus: {{ poster_focus(item) }};"
+                >
+                <div class="poster-empty" data-poster-preview-empty="{{ item.id }}" style="padding:0.4rem;">
+                  <span class="poster-empty-label" style="font-size:0.65rem;">Chưa có</span>
+                </div>
+              {% endif %}
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:0.84rem;font-weight:600;color:var(--ink);">
+                Ảnh bìa clip
+                <span class="field-hint" data-poster-source-label="{{ item.id }}">
+                  {% if item.poster_source == 'manual' %}(chọn thủ công)
+                  {% elif item.poster_source == 'auto' %}(tự động)
+                  {% elif item.poster_source == 'legacy' %}(đã lưu trước đó)
+                  {% else %}(chưa đặt){% endif %}
+                </span>
+              </div>
+              <div class="field-hint" style="margin:0.2rem 0 0.5rem;">
+                Tua clip tới khung hình rõ mặt/hành động rồi bấm lưu. Ảnh chọn tay sẽ luôn được ưu tiên giữ lại.
+              </div>
+              <div class="header-actions" style="flex-wrap:wrap;">
+                <select class="select" style="width:auto;padding:0.3rem 0.55rem;font-size:0.8rem;" data-poster-focus-select="{{ item.id }}" aria-label="Vị trí căn khung ảnh bìa">
+                  <option value="50% 20%" {% if poster_focus(item) == '50% 20%' %}selected{% endif %}>Ưu tiên phần trên (chân dung)</option>
+                  <option value="50% 35%" {% if poster_focus(item) in ('50% 25%', '50% 35%') %}selected{% endif %}>Cân đối (mặc định)</option>
+                  <option value="50% 50%" {% if poster_focus(item) == '50% 50%' %}selected{% endif %}>Giữa khung hình</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-primary" data-capture-poster="{{ item.id }}">Đặt khung hình làm ảnh bìa</button>
+              </div>
+            </div>
+          </div>
         {% endif %}
 
         {% if item.source_caption %}
@@ -79,13 +125,13 @@
       </div>
 
       {% if item.txt_content %}
-        <div class="saved-notes-card" style="margin-top:0;">
+        <section class="saved-notes-section" style="margin-top:0;">
           <div class="saved-notes-head">
             <span class="saved-notes-label">
               Ghi chú lưu từ tệp
               {% if item.txt_match_mode == 'manual' %}(ghép thủ công){% endif %}
             </span>
-            <span class="mono" style="color:var(--ink-muted);">{{ item.paired_txt_rel_path }}</span>
+            <span class="mono field-hint">{{ item.paired_txt_rel_path }}</span>
           </div>
           {% for block in item.txt_content | parse_blocks %}
             {% if block.kind == 'divider' %}
@@ -98,24 +144,24 @@
               <p class="saved-block-para">{{ block.text }}</p>
             {% endif %}
           {% endfor %}
-        </div>
+        </section>
       {% endif %}
     </div>
 
     <div>
       <div class="panel-card">
-        <h1 style="margin:0 0 0.5rem;font-family:var(--font-serif);font-size:1.35rem;">{{ item.display_title }}</h1>
+        <h1 style="margin:0 0 0.45rem;font-family:var(--font-serif);font-size:1.35rem;">{{ item.display_title }}</h1>
         <div class="field-hint mono" style="margin-bottom:1rem;">{{ item.rel_path }}</div>
 
         <form class="form-stack" action="/media/{{ item.id }}/edit" method="post">
           <div class="field">
             <label for="display_title">Tiêu đề hiển thị trong blog</label>
             <input id="display_title" class="input" type="text" name="display_title" value="{{ item.display_title }}" required>
-            <span class="field-hint">Sửa ở đây chỉ lưu trong SQLite, không đổi tên tệp gốc trên Drive.</span>
+            <span class="field-hint">Chỉ lưu trong SQLite, không đổi tên tệp gốc trên Drive.</span>
           </div>
 
           <div class="field">
-            <label for="tags_text">Thẻ / Thành viên (cách nhau bằng dấu phẩy)</label>
+            <label for="tags_text">Thẻ / Thành viên (cách nhau dấu phẩy)</label>
             <input id="tags_text" class="input" type="text" name="tags_text" value="{{ item.tags_text }}" placeholder="VD: Mayuyu, Takamina, AKBINGO!">
           </div>
 

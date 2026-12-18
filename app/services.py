@@ -163,6 +163,7 @@ def search_media(
     conn: sqlite3.Connection,
     q: str = "",
     group: str = "",
+    dir_prefix: str = "",
     media_type: str = "",
     only_new: bool = False,
     only_with_txt: bool = False,
@@ -175,6 +176,10 @@ def search_media(
     if group:
         clauses.append("collection_group = ?")
         params.append(group)
+    if dir_prefix:
+        norm_prefix = unicodedata.normalize("NFC", dir_prefix.replace("\\", "/").strip("/"))
+        clauses.append("(dir_rel = ? OR dir_rel LIKE ?)")
+        params.extend([norm_prefix, f"{norm_prefix}/%"])
     if media_type in ("video", "image"):
         clauses.append("media_type = ?")
         params.append(media_type)
@@ -193,13 +198,22 @@ def search_media(
         clauses.append("is_favorite = 1")
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_sql = (
+        "ORDER BY m.is_missing ASC, m.mtime_ns DESC, m.id DESC"
+        if only_new
+        else (
+            "ORDER BY m.is_missing ASC, "
+            "CASE WHEN m.poster_source != '' OR m.media_type = 'image' THEN 0 ELSE 1 END, "
+            "m.mtime_ns DESC, m.id DESC"
+        )
+    )
     rows = conn.execute(
         f"""
         SELECT m.*,
                (SELECT COUNT(*) FROM post_media pm WHERE pm.media_id = m.id) AS post_count
         FROM media m
         {where_sql}
-        ORDER BY m.is_missing ASC, m.mtime_ns DESC, m.id DESC
+        {order_sql}
         """,
         params,
     ).fetchall()
@@ -808,3 +822,171 @@ def get_collection_stats(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         }
         for r in rows
     ]
+
+
+def get_featured_collections(
+    conn: sqlite3.Connection,
+    posters_dir: Path,
+    exclude_cover_media_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Build up to 3 editorial collections for the home page strictly from real vault content.
+    Omits any collection that does not have enough real content.
+    """
+    specs = [
+        {
+            "key": "mayuki",
+            "title": "Mayuki",
+            "subtitle": "Những khoảnh khắc, sinh nhật và bài lưu về Mayuyu & Yukirin.",
+            "url": "/library?dir=x%C3%A0o+c%C3%BAp+p%E1%BB%93%2FMayuki",
+            "where": "is_missing = 0 AND (dir_rel = 'xào cúp pồ/Mayuki' OR dir_rel LIKE 'xào cúp pồ/Mayuki/%')",
+            "params": (),
+            "min_items": 2,
+        },
+        {
+            "key": "akbingo",
+            "title": "AKBINGO!",
+            "subtitle": "Dokkiri, Muchaburi và những trích đoạn khó quên trên show.",
+            "url": "/library?group=akbingo",
+            "where": "is_missing = 0 AND collection_group = ?",
+            "params": ("akbingo",),
+            "min_items": 2,
+        },
+        {
+            "key": "anni",
+            "title": "Kỷ niệm 20 năm",
+            "subtitle": "Hội ngộ thế hệ đầu, Team K, Team B và dấu mốc sân khấu.",
+            "url": "/library?group=Anni",
+            "where": "is_missing = 0 AND collection_group = ?",
+            "params": ("Anni",),
+            "min_items": 2,
+        },
+    ]
+
+    result: list[dict[str, Any]] = []
+    for sp in specs:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                f"""
+                SELECT * FROM media
+                WHERE {sp['where']}
+                ORDER BY
+                    CASE WHEN poster_source = 'manual' THEN 0
+                         WHEN poster_source = 'auto' THEN 1
+                         WHEN media_type = 'image' THEN 2
+                         WHEN poster_source = 'legacy' THEN 3
+                         ELSE 4 END,
+                    CASE WHEN paired_txt_rel_path IS NOT NULL THEN 0 ELSE 1 END,
+                    mtime_ns DESC
+                """,
+                sp["params"],
+            ).fetchall()
+        ]
+        if len(rows) < sp["min_items"]:
+            continue
+
+        # Pick best real visual cover (avoid duplicating pinned hero image when possible)
+        cover = None
+        for r in rows:
+            has_img = r["media_type"] == "image" or (posters_dir / f"{r['id']}.jpg").is_file()
+            if has_img and r["id"] != exclude_cover_media_id:
+                cover = r
+                break
+        if cover is None:
+            for r in rows:
+                has_img = r["media_type"] == "image" or (posters_dir / f"{r['id']}.jpg").is_file()
+                if has_img:
+                    cover = r
+                    break
+        if cover is None:
+            cover = rows[0]
+
+        vids = sum(1 for r in rows if r["media_type"] == "video")
+        imgs = sum(1 for r in rows if r["media_type"] == "image")
+        parts = []
+        if vids:
+            parts.append(f"{vids} clip")
+        if imgs:
+            parts.append(f"{imgs} ảnh")
+        result.append(
+            {
+                "key": sp["key"],
+                "title": sp["title"],
+                "subtitle": sp["subtitle"],
+                "url": sp["url"],
+                "count_label": " · ".join(parts),
+                "total": len(rows),
+                "cover_media": cover,
+            }
+        )
+    return result[:3]
+
+
+def get_poster_candidates(
+    conn: sqlite3.Connection,
+    posters_dir: Path,
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    """Return available video clips that do not yet have a poster file, prioritized by editorial importance."""
+    rows = conn.execute(
+        """
+        SELECT m.*,
+               (SELECT COUNT(*) FROM post_media pm WHERE pm.media_id = m.id) AS post_count
+        FROM media m
+        WHERE m.media_type = 'video' AND m.is_missing = 0
+        ORDER BY
+            CASE WHEN (SELECT COUNT(*) FROM post_media pm WHERE pm.media_id = m.id) > 0 THEN 0 ELSE 1 END,
+            CASE WHEN m.dir_rel LIKE 'xào cúp pồ/Mayuki%' THEN 1
+                 WHEN m.collection_group = 'akbingo' THEN 2
+                 WHEN m.collection_group = 'Anni' THEN 3
+                 ELSE 4 END,
+            CASE WHEN m.paired_txt_rel_path IS NOT NULL THEN 0 ELSE 1 END,
+            m.size_bytes ASC
+        """
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        p = posters_dir / f"{item['id']}.jpg"
+        if p.is_file():
+            continue
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def validate_poster_focus(focus: str | None) -> str:
+    allowed = {
+        "50% 20%": "50% 20%",
+        "50% 25%": "50% 25%",
+        "50% 35%": "50% 35%",
+        "50% 50%": "50% 50%",
+        "50% 75%": "50% 75%",
+        "top": "50% 20%",
+        "center": "50% 50%",
+        "bottom": "50% 75%",
+    }
+    if not focus:
+        return "50% 25%"
+    return allowed.get(focus.strip(), "50% 25%")
+
+
+def update_media_poster_meta(
+    conn: sqlite3.Connection,
+    media_id: int,
+    *,
+    source: str,
+    focus: str,
+) -> int:
+    row = conn.execute(
+        "SELECT poster_version FROM media WHERE id = ?", (media_id,)
+    ).fetchone()
+    prev_ver = int(row["poster_version"]) if row else 0
+    new_ver = prev_ver + 1
+    conn.execute(
+        "UPDATE media SET poster_source = ?, poster_version = ?, poster_focus = ? WHERE id = ?",
+        (source, new_ver, focus, media_id),
+    )
+    return new_ver

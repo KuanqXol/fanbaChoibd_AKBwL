@@ -1,4 +1,4 @@
-/* Lụy AKB — Lightweight progressive enhancement (zero dependencies) */
+/* Lụy AKB — Lightweight progressive enhancement (GĐ 2A, zero dependencies) */
 
 (function () {
   "use strict";
@@ -6,7 +6,7 @@
   // 1. Global keyboard shortcut: press "/" to focus search input
   document.addEventListener("keydown", function (e) {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-    const tag = (e.target && e.target.tagName || "").toLowerCase();
+    const tag = ((e.target && e.target.tagName) || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) {
       return;
     }
@@ -18,107 +18,311 @@
     }
   });
 
-  // 2. Scan button loading indicator (form submits normally or via fetch)
+  // 2. Scan button loading indicator
   document.querySelectorAll("form[data-scan-form]").forEach(function (form) {
     form.addEventListener("submit", function () {
       const btn = form.querySelector("button[type='submit']");
       if (btn) {
         btn.disabled = true;
-        btn.dataset.origText = btn.textContent;
         btn.textContent = "Đang quét thư mục…";
       }
     });
   });
 
-  // 3. Video player error fallback + optional frame-to-poster capture
+  // Helper: evaluate frame brightness + contrast (reject black transitions / blank frames)
+  function scoreCanvasFrame(canvas) {
+    const sw = Math.min(80, canvas.width);
+    const sh = Math.min(45, canvas.height);
+    const probe = document.createElement("canvas");
+    probe.width = sw;
+    probe.height = sh;
+    const pctx = probe.getContext("2d");
+    pctx.drawImage(canvas, 0, 0, sw, sh);
+    const data = pctx.getImageData(0, 0, sw, sh).data;
+    const count = data.length / 4;
+    let sum = 0;
+    let sumSq = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sum += lum;
+      sumSq += lum * lum;
+    }
+    const mean = sum / count;
+    const variance = Math.max(0, sumSq / count - mean * mean);
+    const stddev = Math.sqrt(variance);
+    return { mean: mean, stddev: stddev };
+  }
+
+  function renderVideoToCanvas(videoEl, maxDim) {
+    const vw = videoEl.videoWidth;
+    const vh = videoEl.videoHeight;
+    if (!vw || !vh) return null;
+    const scale = Math.min(1, (maxDim || 960) / Math.max(vw, vh));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(160, Math.round(vw * scale));
+    canvas.height = Math.max(90, Math.round(vh * scale));
+    canvas.getContext("2d").drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  function uploadPosterBlob(mediaId, blob, source, focus) {
+    const fd = new FormData();
+    fd.append("file", blob, "poster.jpg");
+    fd.append("source", source || "manual");
+    if (focus) fd.append("focus", focus);
+    return fetch("/api/media/" + mediaId + "/poster", { method: "POST", body: fd }).then(function (r) {
+      return r.json();
+    });
+  }
+
+  // 3. Video player error fallback + safe auto-poster capture (ONLY for clips without existing poster)
   function attachVideoHandlers(videoEl) {
     if (!videoEl || videoEl.dataset.bound === "1") return;
     videoEl.dataset.bound = "1";
 
     const mediaId = videoEl.dataset.mediaId;
-    const fallbackEl = document.querySelector("[data-codec-fallback='" + mediaId + "']")
-      || videoEl.parentElement.querySelector("[data-codec-fallback]");
+    const fallbackEl =
+      document.querySelector("[data-codec-fallback='" + mediaId + "']") ||
+      (videoEl.parentElement && videoEl.parentElement.querySelector("[data-codec-fallback]"));
 
     videoEl.addEventListener("error", function () {
-      if (fallbackEl) {
-        fallbackEl.classList.remove("hidden");
-      }
+      if (fallbackEl) fallbackEl.classList.remove("hidden");
     });
 
-    // Capture a non-black video frame once playback progresses past fade-in
+    // Only auto-capture while user actually plays a clip that has NO poster yet
     if (videoEl.dataset.needsPoster === "1" && mediaId) {
       let captured = false;
-      const tryCapture = function () {
+      const tryAutoCapture = function () {
         if (captured || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) return;
-        if (videoEl.currentTime < 0.8 && videoEl.duration > 2) return;
+        if (videoEl.currentTime < 1.2 && videoEl.duration > 3) return;
         try {
-          const canvas = document.createElement("canvas");
-          const scale = Math.min(1, 720 / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-          canvas.width = Math.max(160, Math.round(videoEl.videoWidth * scale));
-          canvas.height = Math.max(90, Math.round(videoEl.videoHeight * scale));
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-          // Skip near-black fade-in frames
-          const sample = ctx.getImageData(0, 0, Math.min(64, canvas.width), Math.min(36, canvas.height)).data;
-          let lumSum = 0;
-          for (let i = 0; i < sample.length; i += 4) {
-            lumSum += 0.299 * sample[i] + 0.587 * sample[i + 1] + 0.114 * sample[i + 2];
-          }
-          const avgLum = lumSum / (sample.length / 4);
-          if (avgLum < 16) return;
+          const canvas = renderVideoToCanvas(videoEl, 960);
+          if (!canvas) return;
+          const stats = scoreCanvasFrame(canvas);
+          // Skip dark fade-ins or flat single-color title cards
+          if (stats.mean < 22 || stats.stddev < 14) return;
           captured = true;
-          videoEl.removeEventListener("timeupdate", tryCapture);
-          canvas.toBlob(function (blob) {
-            if (!blob) return;
-            const fd = new FormData();
-            fd.append("file", blob, "poster.jpg");
-            fetch("/api/media/" + mediaId + "/poster", { method: "POST", body: fd }).catch(function () {});
-          }, "image/jpeg", 0.82);
+          videoEl.removeEventListener("timeupdate", tryAutoCapture);
+          const focus = videoEl.videoHeight > videoEl.videoWidth ? "50% 20%" : "50% 35%";
+          canvas.toBlob(
+            function (blob) {
+              if (!blob) return;
+              uploadPosterBlob(mediaId, blob, "auto", focus)
+                .then(function (data) {
+                  if (data && data.ok && !data.skipped && data.poster_url) {
+                    videoEl.setAttribute("poster", data.poster_url);
+                    videoEl.dataset.needsPoster = "0";
+                  }
+                })
+                .catch(function () {});
+            },
+            "image/jpeg",
+            0.85
+          );
         } catch (_err) {
-          // Ignore canvas errors gracefully
+          // Ignore gracefully
         }
       };
-      videoEl.addEventListener("timeupdate", tryCapture);
+      videoEl.addEventListener("timeupdate", tryAutoCapture);
     }
   }
 
   document.querySelectorAll("video[data-player]").forEach(attachVideoHandlers);
 
-  // Manual "Lưu khung hình hiện tại làm ảnh bìa" button
+  // Manual "Đặt khung hình làm ảnh bìa" button (ALWAYS takes precedence over auto/legacy)
   document.querySelectorAll("[data-capture-poster]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       const mediaId = btn.dataset.capturePoster;
       const videoEl = document.querySelector("video[data-media-id='" + mediaId + "']");
       if (!videoEl || videoEl.videoWidth === 0) {
-        alert("Hãy đợi video tải khung hình trước khi lưu ảnh bìa.");
+        alert("Hãy đợi video tải xong khung hình (hoặc bấm phát/tua đến đoạn muốn chọn) trước khi đặt ảnh bìa.");
         return;
       }
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 720 / Math.max(videoEl.videoWidth, videoEl.videoHeight));
-      canvas.width = Math.round(videoEl.videoWidth * scale);
-      canvas.height = Math.round(videoEl.videoHeight * scale);
-      canvas.getContext("2d").drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-      canvas.toBlob(function (blob) {
-        if (!blob) return;
-        const fd = new FormData();
-        fd.append("file", blob, "poster.jpg");
-        btn.disabled = true;
-        fetch("/api/media/" + mediaId + "/poster", { method: "POST", body: fd })
-          .then(function (r) { return r.json(); })
-          .then(function (data) {
+      const focusSelect = document.querySelector("[data-poster-focus-select='" + mediaId + "']");
+      const focus = focusSelect ? focusSelect.value : "";
+      const canvas = renderVideoToCanvas(videoEl, 960);
+      if (!canvas) return;
+
+      btn.disabled = true;
+      const origLabel = btn.textContent;
+      btn.textContent = "Đang lưu ảnh bìa…";
+
+      canvas.toBlob(
+        function (blob) {
+          if (!blob) {
             btn.disabled = false;
-            if (data.ok) {
-              btn.textContent = "Đã lưu ảnh bìa ✓";
-            }
-          })
-          .catch(function () {
-            btn.disabled = false;
-          });
-      }, "image/jpeg", 0.85);
+            btn.textContent = origLabel;
+            return;
+          }
+          uploadPosterBlob(mediaId, blob, "manual", focus)
+            .then(function (data) {
+              btn.disabled = false;
+              if (data && data.ok && data.poster_url) {
+                btn.textContent = "Đã cập nhật ảnh bìa ✓";
+                videoEl.setAttribute("poster", data.poster_url);
+                videoEl.dataset.needsPoster = "0";
+
+                const previewImg = document.querySelector("[data-poster-preview-img='" + mediaId + "']");
+                const previewEmpty = document.querySelector("[data-poster-preview-empty='" + mediaId + "']");
+                const srcLabel = document.querySelector("[data-poster-source-label='" + mediaId + "']");
+                if (previewImg) {
+                  previewImg.src = data.poster_url;
+                  previewImg.style.setProperty("--poster-focus", data.poster_focus || "50% 25%");
+                  previewImg.classList.remove("hidden");
+                }
+                if (previewEmpty) previewEmpty.classList.add("hidden");
+                if (srcLabel) srcLabel.textContent = "(chọn thủ công)";
+                setTimeout(function () {
+                  btn.textContent = origLabel;
+                }, 2200);
+              } else {
+                btn.textContent = origLabel;
+              }
+            })
+            .catch(function () {
+              btn.disabled = false;
+              btn.textContent = origLabel;
+            });
+        },
+        "image/jpeg",
+        0.88
+      );
     });
   });
 
-  // Reveal original file in Windows Explorer (for VLC/PotPlayer fallback)
+  // 4. User-triggered Small-Batch Poster Generator (zero FFmpeg, sequential 1-by-1)
+  function captureBestFrameForUrl(fileUrl) {
+    return new Promise(function (resolve) {
+      const v = document.createElement("video");
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = "auto";
+      v.crossOrigin = "anonymous";
+
+      let settled = false;
+      function done(result) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+        resolve(result);
+      }
+
+      const timer = setTimeout(function () {
+        done(null);
+      }, 15000);
+
+      v.addEventListener("error", function () {
+        done(null);
+      });
+
+      v.addEventListener(
+        "loadedmetadata",
+        function () {
+          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 10;
+          const fractions = [0.22, 0.38, 0.55, 0.14];
+          const targets = fractions.map(function (f) {
+            return Math.min(Math.max(1.2, dur * f), Math.max(0.5, dur - 0.5));
+          });
+          let idx = 0;
+          let best = null;
+
+          function seekNext() {
+            if (idx >= targets.length) {
+              if (!best) return done(null);
+              best.canvas.toBlob(
+                function (blob) {
+                  done(blob ? { blob: blob, focus: best.focus } : null);
+                },
+                "image/jpeg",
+                0.86
+              );
+              return;
+            }
+            v.currentTime = targets[idx++];
+          }
+
+          v.addEventListener("seeked", function () {
+            const canvas = renderVideoToCanvas(v, 960);
+            if (canvas) {
+              const st = scoreCanvasFrame(canvas);
+              const score = st.stddev * 1.4 + (st.mean > 25 && st.mean < 230 ? 35 : 0);
+              const focus = v.videoHeight > v.videoWidth ? "50% 20%" : "50% 35%";
+              if (!best || score > best.score) {
+                best = { canvas: canvas, score: score, focus: focus, mean: st.mean, stddev: st.stddev };
+              }
+              if (st.mean >= 35 && st.mean <= 220 && st.stddev >= 26) {
+                idx = targets.length; // Early accept a vivid, well-lit frame
+              }
+            }
+            seekNext();
+          });
+
+          seekNext();
+        },
+        { once: true }
+      );
+
+      v.src = fileUrl;
+    });
+  }
+
+  document.querySelectorAll("[data-batch-posters]").forEach(function (btn) {
+    btn.addEventListener("click", async function () {
+      const limit = parseInt(btn.dataset.batchLimit || "10", 10);
+      const statusEl = document.querySelector("[data-batch-status]");
+      const allBtns = document.querySelectorAll("[data-batch-posters]");
+      allBtns.forEach(function (b) { b.disabled = true; });
+      if (statusEl) {
+        statusEl.classList.remove("hidden");
+        statusEl.textContent = "Đang tìm các clip ưu tiên chưa có ảnh bìa…";
+      }
+
+      try {
+        const res = await fetch("/api/posters/candidates?limit=" + limit);
+        const data = await res.json();
+        const items = data.items || [];
+        if (items.length === 0) {
+          if (statusEl) statusEl.textContent = "Tất cả clip khả dụng đều đã có ảnh bìa.";
+          allBtns.forEach(function (b) { b.disabled = false; });
+          return;
+        }
+
+        let created = 0;
+        let failed = 0;
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (statusEl) {
+            statusEl.textContent =
+              "Đang trích khung hình (" + (i + 1) + " / " + items.length + "): " + item.display_title + "…";
+          }
+          const captured = await captureBestFrameForUrl(item.file_url);
+          if (captured && captured.blob) {
+            const up = await uploadPosterBlob(item.id, captured.blob, "auto", captured.focus);
+            if (up && up.ok && !up.skipped) created++;
+            else failed++;
+          } else {
+            failed++;
+          }
+        }
+
+        if (statusEl) {
+          statusEl.innerHTML =
+            "Hoàn tất đợt này: đã tạo <strong>" + created + "</strong> ảnh bìa" +
+            (failed ? " (bỏ qua " + failed + " clip không trích được)." : ".") +
+            ' <a href="' + window.location.pathname + window.location.search + '">Tải lại trang để xem ngay →</a>';
+        }
+      } catch (_err) {
+        if (statusEl) statusEl.textContent = "Có lỗi khi tạo ảnh bìa. Bạn vẫn có thể đặt thủ công ở từng clip.";
+      } finally {
+        allBtns.forEach(function (b) { b.disabled = false; });
+      }
+    });
+  });
+
+  // 5. Reveal original file in Windows Explorer
   document.addEventListener("click", function (e) {
     const btn = e.target.closest("[data-reveal-media]");
     if (!btn) return;
@@ -128,40 +332,44 @@
       .then(function (r) { return r.json(); })
       .then(function () {
         btn.disabled = false;
-        btn.textContent = "Đã mở thư mục chứa tệp";
+        btn.textContent = "Đã mở thư mục";
       })
       .catch(function () {
         btn.disabled = false;
       });
   });
 
-  // 4. Multi-media Stage Switcher on Post Detail page (ordered clips & images)
+  // 6. Multi-clip Album Switcher (W3C WAI-ARIA Tabs Pattern with roving tabindex & Arrow/Home/End keys)
   const stageRoot = document.querySelector("[data-media-stage]");
   if (stageRoot) {
     const panels = Array.from(stageRoot.querySelectorAll("[data-stage-panel]"));
     const tabs = Array.from(stageRoot.querySelectorAll("[data-stage-tab]"));
     const counterEl = stageRoot.querySelector("[data-stage-counter]");
+    const activeTitleEl = stageRoot.querySelector("[data-stage-active-title]");
     const prevBtn = stageRoot.querySelector("[data-stage-prev]");
     const nextBtn = stageRoot.querySelector("[data-stage-next]");
     let currentIdx = 0;
 
-    function showIndex(idx) {
+    function showIndex(idx, moveFocusToTab) {
       if (panels.length === 0) return;
       currentIdx = (idx + panels.length) % panels.length;
 
       panels.forEach(function (panel, i) {
         const video = panel.querySelector("video");
+        const img = panel.querySelector("img");
         if (i === currentIdx) {
           panel.classList.remove("hidden");
-          // Lazy-load video source only when activated
           if (video && !video.getAttribute("src") && video.dataset.src) {
             video.setAttribute("src", video.dataset.src);
-            video.load();
+          }
+          if (img && !img.getAttribute("src") && img.dataset.src) {
+            img.setAttribute("src", img.dataset.src);
           }
           if (video) attachVideoHandlers(video);
         } else {
-          if (video && !video.paused) {
-            video.pause();
+          // Ensure hidden players NEVER continue playing audio or video
+          if (video) {
+            if (!video.paused) video.pause();
           }
           panel.classList.add("hidden");
         }
@@ -171,23 +379,49 @@
         const active = i === currentIdx;
         tab.classList.toggle("is-active", active);
         tab.setAttribute("aria-selected", active ? "true" : "false");
+        tab.setAttribute("tabindex", active ? "0" : "-1");
+        if (active && moveFocusToTab) {
+          tab.focus();
+          tab.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+        }
       });
 
       if (counterEl) {
         counterEl.textContent = (currentIdx + 1) + " / " + panels.length;
       }
+      if (activeTitleEl && panels[currentIdx]) {
+        activeTitleEl.textContent = panels[currentIdx].dataset.itemTitle || "";
+      }
     }
 
     tabs.forEach(function (tab, i) {
-      tab.addEventListener("click", function () { showIndex(i); });
+      tab.addEventListener("click", function () {
+        showIndex(i, false);
+      });
+      tab.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          showIndex(currentIdx + 1, true);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          showIndex(currentIdx - 1, true);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          showIndex(0, true);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          showIndex(panels.length - 1, true);
+        }
+      });
     });
-    if (prevBtn) prevBtn.addEventListener("click", function () { showIndex(currentIdx - 1); });
-    if (nextBtn) nextBtn.addEventListener("click", function () { showIndex(currentIdx + 1); });
 
-    showIndex(0);
+    if (prevBtn) prevBtn.addEventListener("click", function () { showIndex(currentIdx - 1, false); });
+    if (nextBtn) nextBtn.addEventListener("click", function () { showIndex(currentIdx + 1, false); });
+
+    showIndex(0, false);
   }
 
-  // 5. Post Editor: Media Picker, Reorder, Remove & Live Preview
+  // 7. Post Editor: Media Picker, Reorder, Remove & Live Preview
   const editorForm = document.querySelector("[data-post-editor]");
   if (editorForm) {
     const attachedList = editorForm.querySelector("[data-attached-list]");
@@ -320,12 +554,12 @@
           const count = attachedList ? attachedList.querySelectorAll(".attached-row").length : 0;
 
           previewBox.innerHTML =
-            '<div class="badge badge-accent">Xem trước · ' + count + ' media đính kèm</div>' +
-            '<h2 class="article-title" style="font-size:1.55rem;margin-top:0.5rem">' + escapeHtml(title) + '</h2>' +
-            (summary ? '<p style="color:var(--ink-soft)">' + escapeHtml(summary) + '</p>' : '') +
+            '<div class="kicker"><span class="kicker-accent">Xem trước</span> · <span>' + count + ' media đính kèm</span></div>' +
+            '<h2 class="article-title" style="font-size:1.55rem;margin-top:0.4rem">' + escapeHtml(title) + '</h2>' +
+            (summary ? '<p class="article-lead">' + escapeHtml(summary) + '</p>' : '') +
             (body ? '<div class="prose"><p>' + escapeHtml(body) + '</p></div>' : '') +
             (saved
-              ? '<div class="saved-notes-card" style="margin-top:1rem"><div class="saved-notes-label">' +
+              ? '<div class="saved-notes-section" style="margin-top:1.1rem"><div class="saved-notes-label">' +
                 escapeHtml(savedLabel) + '</div><p class="saved-block-para" style="margin-top:0.6rem">' +
                 escapeHtml(saved) + '</p></div>'
               : '') +
