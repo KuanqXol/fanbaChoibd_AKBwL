@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS media (
     poster_source TEXT NOT NULL DEFAULT '',
     poster_version INTEGER NOT NULL DEFAULT 0,
     poster_focus TEXT NOT NULL DEFAULT '50% 25%',
+    poster_status TEXT NOT NULL DEFAULT '',
+    poster_error TEXT NOT NULL DEFAULT '',
+    poster_tried_at TEXT NOT NULL DEFAULT '',
     first_seen_scan INTEGER NOT NULL DEFAULT 1,
     last_seen_scan INTEGER NOT NULL DEFAULT 1,
     first_seen_at TEXT NOT NULL,
@@ -197,20 +200,34 @@ def _migrate_media_poster_columns(conn: sqlite3.Connection, posters_dir: Path | 
         conn.execute("ALTER TABLE media ADD COLUMN poster_version INTEGER NOT NULL DEFAULT 0")
     if "poster_focus" not in cols:
         conn.execute("ALTER TABLE media ADD COLUMN poster_focus TEXT NOT NULL DEFAULT '50% 25%'")
+    if "poster_status" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_status TEXT NOT NULL DEFAULT ''")
+    if "poster_error" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_error TEXT NOT NULL DEFAULT ''")
+    if "poster_tried_at" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN poster_tried_at TEXT NOT NULL DEFAULT ''")
 
-    # Preserve any pre-existing poster files on disk by marking them 'legacy' (or 'image')
+    # Reconcile poster_status truthfully with actual readable files on disk (never fake 'ready')
     if posters_dir and posters_dir.exists():
         rows = conn.execute(
-            "SELECT id, media_type, poster_source, poster_version FROM media WHERE poster_source = ''"
+            "SELECT id, media_type, poster_source, poster_version, poster_status FROM media"
         ).fetchall()
         for r in rows:
             p = posters_dir / f"{r['id']}.jpg"
-            if p.is_file():
-                src = "image" if r["media_type"] == "image" else "legacy"
-                ver = max(1, int(p.stat().st_mtime))
+            has_file = p.is_file() and p.stat().st_size > 0
+            if has_file:
+                src = r["poster_source"] or ("image" if r["media_type"] == "image" else "legacy")
+                ver = int(r["poster_version"] or 0) or max(1, int(p.stat().st_mtime))
+                if r["poster_source"] != src or int(r["poster_version"] or 0) != ver or r["poster_status"] != "ready":
+                    conn.execute(
+                        "UPDATE media SET poster_source = ?, poster_version = ?, poster_status = 'ready', poster_error = '' WHERE id = ?",
+                        (src, ver, r["id"]),
+                    )
+            elif r["poster_status"] == "ready":
+                # Cache file was removed externally; clear stale ready status
                 conn.execute(
-                    "UPDATE media SET poster_source = ?, poster_version = ? WHERE id = ?",
-                    (src, ver, r["id"]),
+                    "UPDATE media SET poster_status = '', poster_source = '' WHERE id = ?",
+                    (r["id"],),
                 )
 
 

@@ -16,11 +16,6 @@
         <input type="hidden" name="next_url" value="{{ current_library_url }}">
         <button type="submit" class="btn btn-navy btn-sm">↻ Quét thư mục</button>
       </form>
-      {% if missing_poster_count > 0 %}
-        <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="10">
-          Tạo ảnh bìa nhanh (10 clip)
-        </button>
-      {% endif %}
       <a class="btn btn-ghost btn-sm" href="/settings">Kho &amp; Sao lưu</a>
     </div>
   </div>
@@ -37,7 +32,63 @@
     </a>
   </nav>
 
-  <div class="batch-progress hidden" data-batch-status role="status" aria-live="polite"></div>
+  {% if poster_progress.total_videos > 0 %}
+    <section class="poster-status-bar" data-poster-widget aria-label="Tiến độ ảnh bìa video">
+      <div class="poster-status-head">
+        <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+          <span class="poster-status-text" data-poster-summary>
+            <strong>{{ poster_progress.ready_videos }}/{{ poster_progress.total_videos }} clip</strong> có ảnh bìa
+            {% if poster_progress.pending_videos > 0 %}
+              · còn thiếu <strong>{{ poster_progress.pending_videos }}</strong>
+            {% endif %}
+            {% if poster_progress.failed_count > 0 %}
+              · <span style="color:var(--warn-ink);">cần thử lại {{ poster_progress.failed_count }}</span>
+            {% endif %}
+          </span>
+          <div class="poster-meter" aria-hidden="true">
+            <div class="poster-meter-fill" data-poster-bar style="width: {{ poster_progress.percent }}%;"></div>
+          </div>
+        </div>
+
+        <div class="header-actions" style="flex-wrap:wrap;">
+          {% if poster_progress.pending_videos > 0 %}
+            <button type="button" class="btn btn-primary btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="pending">
+              Tạo ảnh bìa còn thiếu (lô 20)
+            </button>
+            <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="pending" data-batch-all="1">
+              Chạy hết còn thiếu
+            </button>
+          {% endif %}
+          {% if poster_progress.failed_count > 0 %}
+            <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="failed">
+              Thử lại {{ poster_progress.failed_count }} clip lỗi
+            </button>
+          {% endif %}
+          <button type="button" class="btn btn-sm btn-danger hidden" data-batch-stop>Dừng</button>
+        </div>
+      </div>
+
+      <div class="batch-progress hidden" data-batch-status role="status" aria-live="polite"></div>
+
+      {% if poster_progress.failed_items %}
+        <details class="poster-failed-box" data-failed-list>
+          <summary style="cursor:pointer;font-size:0.82rem;color:var(--warn-ink);font-weight:600;">
+            {{ poster_progress.failed_count }} clip chưa lấy được ảnh bìa tự động (bấm để xem lý do hoặc đặt ảnh tay)
+          </summary>
+          <ul class="side-list" style="margin-top:0.5rem;">
+            {% for f in poster_progress.failed_items %}
+              <li>
+                <a href="/media/{{ f.id }}?return_to={{ current_library_url | urlencode }}">
+                  <span><strong>{{ f.display_title }}</strong> — <span class="field-hint">{{ f.poster_error_label }}</span></span>
+                  <span class="badge">Đặt ảnh tay →</span>
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% endif %}
+    </section>
+  {% endif %}
 
   <div class="filter-panel">
     <form class="filter-row" action="/library" method="get" data-auto-filter-form>

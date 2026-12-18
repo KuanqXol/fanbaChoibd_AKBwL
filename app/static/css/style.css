@@ -1597,6 +1597,44 @@ img, video {
   border-radius: var(--radius-sm);
 }
 
+/* Compact Poster Progress Strip in Library */
+.poster-status-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.8rem 1.05rem;
+  margin-bottom: 1.15rem;
+}
+.poster-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.poster-status-text {
+  font-size: 0.86rem;
+  color: var(--ink-soft);
+}
+.poster-meter {
+  width: 112px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+.poster-meter-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 260ms ease;
+}
+.poster-failed-box {
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border);
+}
+
 .hidden {
   display: none !important;
 }

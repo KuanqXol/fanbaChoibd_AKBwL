@@ -18,19 +18,30 @@
 
   <div class="media-detail-grid">
     <div>
-      <div class="panel-card">
+      <div class="panel-card" data-poster-widget>
         <h2>Tạo ảnh bìa clip theo đợt nhỏ (không cần FFmpeg)</h2>
-        <p class="field-hint" style="margin:0 0 0.85rem;">
-          Hiện có <strong>{{ poster_video_ready }} / {{ poster_video_total }}</strong> video đã có ảnh bìa trong cache local.
-          Công cụ bên dưới chỉ lấy khung hình rõ cho <strong>clip chưa có ảnh bìa</strong>, không ghi đè ảnh bạn đã chọn thủ công hay ảnh cũ.
+        <p class="field-hint" style="margin:0 0 0.7rem;" data-poster-summary>
+          Hiện có <strong>{{ poster_progress.ready_videos }}/{{ poster_progress.total_videos }} clip</strong> đã có ảnh bìa
+          ({{ poster_progress.manual_count }} chọn tay, {{ poster_progress.auto_count }} tự động;
+          còn thiếu <strong>{{ poster_progress.pending_videos }}</strong>, lỗi <strong>{{ poster_progress.failed_count }}</strong>).
+          Công cụ chỉ xử lý <strong>clip chưa có ảnh bìa</strong>, luôn ưu tiên giữ ảnh chọn tay và ảnh hợp lệ đã có.
         </p>
+        <div class="poster-meter" style="width:100%;max-width:340px;margin-bottom:0.85rem;" aria-hidden="true">
+          <div class="poster-meter-fill" data-poster-bar style="width: {{ poster_progress.percent }}%;"></div>
+        </div>
         <div class="header-actions" style="flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" data-batch-posters data-batch-limit="10" {% if not poster_candidates %}disabled{% endif %}>
-            Tạo ảnh bìa cho 10 clip ưu tiên
+          <button type="button" class="btn btn-primary btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="pending" {% if poster_progress.pending_videos == 0 %}disabled{% endif %}>
+            Tạo ảnh bìa còn thiếu (lô 20)
           </button>
-          <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" {% if not poster_candidates %}disabled{% endif %}>
-            Đợt 20 clip
+          <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="pending" data-batch-all="1" {% if poster_progress.pending_videos == 0 %}disabled{% endif %}>
+            Chạy hết các lô còn thiếu
           </button>
+          {% if poster_progress.failed_count > 0 %}
+            <button type="button" class="btn btn-sm" data-batch-posters data-batch-limit="20" data-batch-mode="failed">
+              Thử lại {{ poster_progress.failed_count }} clip lỗi
+            </button>
+          {% endif %}
+          <button type="button" class="btn btn-sm btn-danger hidden" data-batch-stop>Dừng</button>
         </div>
         <div class="batch-progress hidden" data-batch-status role="status" aria-live="polite"></div>
       </div>

@@ -959,18 +959,92 @@ def get_featured_collections(
     return result[:3]
 
 
+POSTER_ERROR_LABELS: dict[str, str] = {
+    "decode_error": "Trình duyệt không giải mã được codec/clip",
+    "not_ready": "Tệp tạm chưa sẵn sàng hoặc tải quá thời gian",
+    "dark_only": "Chưa chọn được khung hình đủ sáng rõ",
+    "save_error": "Lỗi lưu ảnh bìa vào cache",
+    "missing_file": "Tệp nguồn hiện tạm thiếu",
+}
+
+
+def get_poster_progress(conn: sqlite3.Connection, posters_dir: Path) -> dict[str, Any]:
+    """Compute truthful video poster progress by checking actual cached files on disk."""
+    rows = conn.execute(
+        """
+        SELECT id, display_title, collection_label, rel_path,
+               poster_source, poster_status, poster_error, poster_tried_at
+        FROM media
+        WHERE media_type = 'video' AND is_missing = 0
+        ORDER BY poster_tried_at DESC, id ASC
+        """
+    ).fetchall()
+
+    total_videos = len(rows)
+    ready_videos = 0
+    manual_count = 0
+    auto_count = 0
+    failed_items: list[dict[str, Any]] = []
+    pending_count = 0
+
+    for r in rows:
+        p = posters_dir / f"{r['id']}.jpg"
+        has_valid_file = p.is_file() and p.stat().st_size > 0
+        if has_valid_file:
+            ready_videos += 1
+            if r["poster_source"] == "manual":
+                manual_count += 1
+            else:
+                auto_count += 1
+        elif r["poster_status"] == "failed":
+            err_code = r["poster_error"] or "decode_error"
+            failed_items.append(
+                {
+                    "id": r["id"],
+                    "display_title": r["display_title"],
+                    "collection_label": r["collection_label"],
+                    "rel_path": r["rel_path"],
+                    "poster_error": err_code,
+                    "poster_error_label": POSTER_ERROR_LABELS.get(err_code, err_code),
+                    "poster_tried_at": r["poster_tried_at"],
+                }
+            )
+        else:
+            pending_count += 1
+
+    missing_videos = total_videos - ready_videos
+    pct = int(round((ready_videos / total_videos) * 100)) if total_videos > 0 else 100
+    return {
+        "total_videos": total_videos,
+        "ready_videos": ready_videos,
+        "missing_videos": missing_videos,
+        "pending_videos": pending_count,
+        "failed_count": len(failed_items),
+        "failed_items": failed_items,
+        "manual_count": manual_count,
+        "auto_count": auto_count,
+        "percent": pct,
+    }
+
+
 def get_poster_candidates(
     conn: sqlite3.Connection,
     posters_dir: Path,
-    limit: int = 12,
+    limit: int = 15,
+    mode: str = "pending",
 ) -> list[dict[str, Any]]:
-    """Return available video clips that do not yet have a poster file, prioritized by editorial importance."""
+    """
+    Return available video clips lacking a valid poster file on disk.
+    mode='pending': prioritizes clips not yet marked failed so error clips never stall subsequent batches.
+    mode='failed': returns only clips previously marked failed for explicit retry.
+    """
+    status_clause = "AND m.poster_status = 'failed'" if mode == "failed" else "AND m.poster_status != 'failed'"
     rows = conn.execute(
-        """
+        f"""
         SELECT m.*,
                (SELECT COUNT(*) FROM post_media pm WHERE pm.media_id = m.id) AS post_count
         FROM media m
-        WHERE m.media_type = 'video' AND m.is_missing = 0
+        WHERE m.media_type = 'video' AND m.is_missing = 0 {status_clause}
         ORDER BY
             CASE WHEN (SELECT COUNT(*) FROM post_media pm WHERE pm.media_id = m.id) > 0 THEN 0 ELSE 1 END,
             CASE WHEN m.dir_rel LIKE 'xào cúp pồ/Mayuki%' THEN 1
@@ -985,12 +1059,35 @@ def get_poster_candidates(
     for r in rows:
         item = dict(r)
         p = posters_dir / f"{item['id']}.jpg"
-        if p.is_file():
+        if p.is_file() and p.stat().st_size > 0:
             continue
         out.append(item)
         if len(out) >= limit:
             break
     return out
+
+
+def record_poster_failure(
+    conn: sqlite3.Connection,
+    posters_dir: Path,
+    media_id: int,
+    *,
+    error_code: str,
+) -> bool:
+    """Record a poster extraction failure ONLY when no valid poster file exists on disk."""
+    p = posters_dir / f"{media_id}.jpg"
+    if p.is_file() and p.stat().st_size > 0:
+        return False
+    clean_code = error_code if error_code in POSTER_ERROR_LABELS else "decode_error"
+    conn.execute(
+        """
+        UPDATE media
+        SET poster_status = 'failed', poster_error = ?, poster_tried_at = ?
+        WHERE id = ?
+        """,
+        (clean_code, utc_now_iso(), media_id),
+    )
+    return True
 
 
 def validate_poster_focus(focus: str | None) -> str:
@@ -1022,8 +1119,13 @@ def update_media_poster_meta(
     prev_ver = int(row["poster_version"]) if row else 0
     new_ver = prev_ver + 1
     conn.execute(
-        "UPDATE media SET poster_source = ?, poster_version = ?, poster_focus = ? WHERE id = ?",
-        (source, new_ver, focus, media_id),
+        """
+        UPDATE media
+        SET poster_source = ?, poster_version = ?, poster_focus = ?,
+            poster_status = 'ready', poster_error = '', poster_tried_at = ?
+        WHERE id = ?
+        """,
+        (source, new_ver, focus, utc_now_iso(), media_id),
     )
     return new_ver
 

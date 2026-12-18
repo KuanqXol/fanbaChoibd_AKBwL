@@ -33,8 +33,10 @@ from app.services import (
     get_media_by_id,
     get_post_by_id,
     get_poster_candidates,
+    get_poster_progress,
     get_subbranch_stats,
     list_collection_notes,
+    record_poster_failure,
     relink_missing_media,
     save_post,
     search_all_vault,
@@ -341,7 +343,8 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             scan_seq = int(
                 (conn.execute("SELECT value FROM app_settings WHERE key = 'scan_seq'").fetchone() or {"value": "1"})["value"]
             )
-            missing_poster_count = len(get_poster_candidates(conn, cfg.posters_dir, limit=200))
+            poster_progress = get_poster_progress(conn, cfg.posters_dir)
+            missing_poster_count = poster_progress["missing_videos"]
             context_dir = dir_prefix.strip() or (effective_group if effective_group and effective_group != "root" else "")
             context_notes: list[dict[str, Any]] = []
             if context_dir:
@@ -420,6 +423,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 matched_aliases=matched_aliases,
                 scan_seq=scan_seq,
                 missing_poster_count=missing_poster_count,
+                poster_progress=poster_progress,
                 lib_url=lib_url,
                 active_filters=active_filters,
                 current_library_url=current_library_url,
@@ -924,16 +928,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 ).fetchall()
             ]
             poster_candidates = get_poster_candidates(conn, cfg.posters_dir, limit=24)
-            poster_video_total = conn.execute(
-                "SELECT COUNT(*) FROM media WHERE media_type = 'video' AND is_missing = 0"
-            ).fetchone()[0]
-            poster_video_ready = sum(
-                1
-                for r in conn.execute(
-                    "SELECT id FROM media WHERE media_type = 'video' AND is_missing = 0"
-                ).fetchall()
-                if _poster_path(cfg, int(r["id"])).is_file()
-            )
+            poster_progress = get_poster_progress(conn, cfg.posters_dir)
+            poster_video_total = poster_progress["total_videos"]
+            poster_video_ready = poster_progress["ready_videos"]
 
         backups = []
         if cfg.backups_dir.exists():
@@ -953,6 +950,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 aliases=aliases,
                 missing_media=missing_media,
                 poster_candidates=poster_candidates,
+                poster_progress=poster_progress,
                 poster_video_total=poster_video_total,
                 poster_video_ready=poster_video_ready,
                 backups=backups,
@@ -1231,12 +1229,25 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             headers={"Cache-Control": cache_header},
         )
 
-    @app.get("/api/posters/candidates")
-    def api_poster_candidates(limit: int = Query(default=10, ge=1, le=24)):
+    @app.get("/api/posters/progress")
+    def api_poster_progress():
         with get_db(cfg.db_path) as conn:
-            items = get_poster_candidates(conn, cfg.posters_dir, limit=limit)
+            prog = get_poster_progress(conn, cfg.posters_dir)
+        return JSONResponse(prog)
+
+    @app.get("/api/posters/candidates")
+    def api_poster_candidates(
+        limit: int = Query(default=15, ge=1, le=50),
+        mode: str = Query(default="pending"),
+    ):
+        clean_mode = "failed" if mode == "failed" else "pending"
+        with get_db(cfg.db_path) as conn:
+            items = get_poster_candidates(conn, cfg.posters_dir, limit=limit, mode=clean_mode)
+            prog = get_poster_progress(conn, cfg.posters_dir)
         return JSONResponse(
             {
+                "mode": clean_mode,
+                "progress": prog,
                 "items": [
                     {
                         "id": m["id"],
@@ -1246,9 +1257,22 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                         "size_fmt": format_size(m["size_bytes"]),
                     }
                     for m in items
-                ]
+                ],
             }
         )
+
+    @app.post("/api/media/{media_id}/poster-error")
+    def report_media_poster_error(
+        media_id: int,
+        code: str = Form(default="decode_error"),
+    ):
+        with get_db(cfg.db_path) as conn:
+            row = conn.execute("SELECT id FROM media WHERE id = ?", (media_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Không tìm thấy media.")
+            recorded = record_poster_failure(conn, cfg.posters_dir, media_id, error_code=code)
+            prog = get_poster_progress(conn, cfg.posters_dir)
+        return JSONResponse({"ok": True, "recorded": recorded, "code": code, "progress": prog})
 
     @app.post("/api/media/{media_id}/poster")
     async def upload_media_poster(

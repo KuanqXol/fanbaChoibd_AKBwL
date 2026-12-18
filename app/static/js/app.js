@@ -196,7 +196,7 @@
     });
   });
 
-  // 4. User-triggered Small-Batch Poster Generator (zero FFmpeg, sequential 1-by-1)
+  // 4. User-triggered Small-Batch Poster Generator (zero FFmpeg, deduplicated seeked, fault-tolerant)
   function captureBestFrameForUrl(fileUrl) {
     return new Promise(function (resolve) {
       const v = document.createElement("video");
@@ -206,62 +206,122 @@
       v.crossOrigin = "anonymous";
 
       let settled = false;
-      function done(result) {
+      let seekTimer = null;
+      let best = null;
+      let sawDarkOnly = false;
+      let gotMetadata = false;
+
+      function finish(result) {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        clearTimeout(overallTimer);
+        clearTimeout(seekTimer);
         v.pause();
         v.removeAttribute("src");
         v.load();
         resolve(result);
       }
 
-      const timer = setTimeout(function () {
-        done(null);
-      }, 15000);
+      function finishWithBestOrError(errCode) {
+        if (best && best.canvas) {
+          best.canvas.toBlob(
+            function (blob) {
+              if (blob) finish({ ok: true, blob: blob, focus: best.focus });
+              else finish({ ok: false, errorCode: "save_error" });
+            },
+            "image/jpeg",
+            0.86
+          );
+        } else {
+          finish({ ok: false, errorCode: errCode });
+        }
+      }
+
+      const overallTimer = setTimeout(function () {
+        finishWithBestOrError(gotMetadata ? (sawDarkOnly ? "dark_only" : "not_ready") : "not_ready");
+      }, 14000);
 
       v.addEventListener("error", function () {
-        done(null);
+        finishWithBestOrError("decode_error");
       });
 
       v.addEventListener(
         "loadedmetadata",
         function () {
-          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 10;
-          const fractions = [0.22, 0.38, 0.55, 0.14];
-          const targets = fractions.map(function (f) {
-            return Math.min(Math.max(1.2, dur * f), Math.max(0.5, dur - 0.5));
+          gotMetadata = true;
+          const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+          // Build deduplicated seek timestamps safe for very short clips (< 2s) and long clips
+          let rawTargets = [];
+          if (dur <= 0) {
+            rawTargets = [0.2];
+          } else if (dur <= 2.2) {
+            rawTargets = [dur * 0.25, dur * 0.55, dur * 0.8];
+          } else {
+            rawTargets = [
+              Math.min(dur * 0.2, 22),
+              Math.min(dur * 0.38, 45),
+              Math.min(dur * 0.58, 70),
+              Math.min(1.4, dur * 0.12),
+            ];
+          }
+          const targets = [];
+          rawTargets.forEach(function (t) {
+            const clamped = Math.max(0.08, Math.min(t, Math.max(0.08, dur - 0.12)));
+            if (!targets.some(function (prev) { return Math.abs(prev - clamped) < 0.22; })) {
+              targets.push(clamped);
+            }
           });
+          if (targets.length === 0) targets.push(0.1);
+
           let idx = 0;
-          let best = null;
+
+          function evaluateCurrentFrame() {
+            if (v.videoWidth === 0 || v.videoHeight === 0 || v.readyState < 2) return false;
+            const canvas = renderVideoToCanvas(v, 960);
+            if (!canvas) return false;
+            const st = scoreCanvasFrame(canvas);
+            if (st.mean < 14 && st.stddev < 10) {
+              sawDarkOnly = true;
+              return false;
+            }
+            const score = st.stddev * 1.45 + (st.mean >= 24 && st.mean <= 232 ? 38 : 0);
+            const focus = v.videoHeight > v.videoWidth ? "50% 20%" : "50% 35%";
+            if (!best || score > best.score) {
+              best = { canvas: canvas, score: score, focus: focus, mean: st.mean, stddev: st.stddev };
+            }
+            return st.mean >= 34 && st.mean <= 224 && st.stddev >= 24;
+          }
 
           function seekNext() {
+            clearTimeout(seekTimer);
             if (idx >= targets.length) {
-              if (!best) return done(null);
-              best.canvas.toBlob(
-                function (blob) {
-                  done(blob ? { blob: blob, focus: best.focus } : null);
-                },
-                "image/jpeg",
-                0.86
-              );
+              finishWithBestOrError(sawDarkOnly ? "dark_only" : "not_ready");
               return;
             }
-            v.currentTime = targets[idx++];
+            const nextT = targets[idx++];
+            // Avoid seeking to exact current position where 'seeked' would not fire
+            if (Math.abs(v.currentTime - nextT) < 0.04) {
+              if (evaluateCurrentFrame()) {
+                idx = targets.length;
+              }
+              seekNext();
+              return;
+            }
+            seekTimer = setTimeout(function () {
+              // Single seek timed out; continue to next timestamp (or use best frame already found)
+              seekNext();
+            }, 4200);
+            try {
+              v.currentTime = nextT;
+            } catch (_e) {
+              seekNext();
+            }
           }
 
           v.addEventListener("seeked", function () {
-            const canvas = renderVideoToCanvas(v, 960);
-            if (canvas) {
-              const st = scoreCanvasFrame(canvas);
-              const score = st.stddev * 1.4 + (st.mean > 25 && st.mean < 230 ? 35 : 0);
-              const focus = v.videoHeight > v.videoWidth ? "50% 20%" : "50% 35%";
-              if (!best || score > best.score) {
-                best = { canvas: canvas, score: score, focus: focus, mean: st.mean, stddev: st.stddev };
-              }
-              if (st.mean >= 35 && st.mean <= 220 && st.stddev >= 26) {
-                idx = targets.length; // Early accept a vivid, well-lit frame
-              }
+            clearTimeout(seekTimer);
+            if (evaluateCurrentFrame()) {
+              idx = targets.length;
             }
             seekNext();
           });
@@ -275,55 +335,126 @@
     });
   }
 
+  function reportPosterError(mediaId, code) {
+    const fd = new FormData();
+    fd.append("code", code || "decode_error");
+    return fetch("/api/media/" + mediaId + "/poster-error", { method: "POST", body: fd })
+      .then(function (r) { return r.json(); })
+      .catch(function () { return null; });
+  }
+
+  function updatePosterProgressWidgets(prog) {
+    if (!prog) return;
+    document.querySelectorAll("[data-poster-summary]").forEach(function (el) {
+      el.innerHTML =
+        "<strong>" + prog.ready_videos + "/" + prog.total_videos + " clip</strong> có ảnh bìa" +
+        (prog.pending_videos > 0 ? " · còn thiếu <strong>" + prog.pending_videos + "</strong>" : " · đã đủ tất cả") +
+        (prog.failed_count > 0 ? ' · <span style="color:var(--warn-ink);">cần thử lại ' + prog.failed_count + "</span>" : "");
+    });
+    document.querySelectorAll("[data-poster-bar]").forEach(function (bar) {
+      bar.style.width = (prog.percent || 0) + "%";
+    });
+  }
+
+  let batchAbortRequested = false;
+
+  document.querySelectorAll("[data-batch-stop]").forEach(function (stopBtn) {
+    stopBtn.addEventListener("click", function () {
+      batchAbortRequested = true;
+      stopBtn.disabled = true;
+      stopBtn.textContent = "Đang dừng…";
+    });
+  });
+
   document.querySelectorAll("[data-batch-posters]").forEach(function (btn) {
     btn.addEventListener("click", async function () {
-      const limit = parseInt(btn.dataset.batchLimit || "10", 10);
+      const limit = parseInt(btn.dataset.batchLimit || "20", 10);
+      const mode = btn.dataset.batchMode === "failed" ? "failed" : "pending";
+      const runAll = btn.dataset.batchAll === "1";
       const statusEl = document.querySelector("[data-batch-status]");
       const allBtns = document.querySelectorAll("[data-batch-posters]");
+      const stopBtns = document.querySelectorAll("[data-batch-stop]");
+
+      batchAbortRequested = false;
       allBtns.forEach(function (b) { b.disabled = true; });
+      stopBtns.forEach(function (b) { b.classList.remove("hidden"); b.disabled = false; b.textContent = "Dừng"; });
+
       if (statusEl) {
         statusEl.classList.remove("hidden");
-        statusEl.textContent = "Đang tìm các clip ưu tiên chưa có ảnh bìa…";
+        statusEl.textContent = mode === "failed" ? "Đang tải danh sách clip cần thử lại…" : "Đang lấy danh sách clip chưa có ảnh bìa…";
       }
 
-      try {
-        const res = await fetch("/api/posters/candidates?limit=" + limit);
-        const data = await res.json();
-        const items = data.items || [];
-        if (items.length === 0) {
-          if (statusEl) statusEl.textContent = "Tất cả clip khả dụng đều đã có ảnh bìa.";
-          allBtns.forEach(function (b) { b.disabled = false; });
-          return;
-        }
+      let totalCreated = 0;
+      let totalFailed = 0;
+      let failedDetails = [];
+      let lastProg = null;
 
-        let created = 0;
-        let failed = 0;
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          if (statusEl) {
-            statusEl.textContent =
-              "Đang trích khung hình (" + (i + 1) + " / " + items.length + "): " + item.display_title + "…";
+      try {
+        while (!batchAbortRequested) {
+          const res = await fetch("/api/posters/candidates?limit=" + limit + "&mode=" + mode);
+          const data = await res.json();
+          lastProg = data.progress || lastProg;
+          const items = data.items || [];
+          if (items.length === 0) break;
+
+          for (let i = 0; i < items.length; i++) {
+            if (batchAbortRequested) break;
+            const item = items[i];
+            if (statusEl) {
+              statusEl.textContent =
+                "Đang tạo ảnh bìa (" + (totalCreated + totalFailed + 1) + " — lô " + (i + 1) + "/" + items.length + "): " +
+                item.display_title + "…";
+            }
+            const captured = await captureBestFrameForUrl(item.file_url);
+            if (captured && captured.ok && captured.blob) {
+              try {
+                const up = await uploadPosterBlob(item.id, captured.blob, "auto", captured.focus);
+                if (up && up.ok && !up.skipped) {
+                  totalCreated++;
+                } else if (up && up.reason === "dark_frame") {
+                  totalFailed++;
+                  failedDetails.push({ id: item.id, title: item.display_title, code: "dark_only" });
+                  await reportPosterError(item.id, "dark_only");
+                } else if (!up || !up.ok) {
+                  totalFailed++;
+                  failedDetails.push({ id: item.id, title: item.display_title, code: "save_error" });
+                  await reportPosterError(item.id, "save_error");
+                }
+              } catch (_uploadErr) {
+                totalFailed++;
+                failedDetails.push({ id: item.id, title: item.display_title, code: "save_error" });
+                await reportPosterError(item.id, "save_error");
+              }
+            } else {
+              const errCode = (captured && captured.errorCode) || "decode_error";
+              totalFailed++;
+              failedDetails.push({ id: item.id, title: item.display_title, code: errCode });
+              await reportPosterError(item.id, errCode);
+            }
           }
-          const captured = await captureBestFrameForUrl(item.file_url);
-          if (captured && captured.blob) {
-            const up = await uploadPosterBlob(item.id, captured.blob, "auto", captured.focus);
-            if (up && up.ok && !up.skipped) created++;
-            else failed++;
-          } else {
-            failed++;
-          }
+
+          const pRes = await fetch("/api/posters/progress");
+          lastProg = await pRes.json();
+          updatePosterProgressWidgets(lastProg);
+
+          if (!runAll || mode === "failed") break;
         }
 
         if (statusEl) {
+          const remPending = lastProg ? lastProg.pending_videos : 0;
+          const remFailed = lastProg ? lastProg.failed_count : totalFailed;
           statusEl.innerHTML =
-            "Hoàn tất đợt này: đã tạo <strong>" + created + "</strong> ảnh bìa" +
-            (failed ? " (bỏ qua " + failed + " clip không trích được)." : ".") +
-            ' <a href="' + window.location.pathname + window.location.search + '">Tải lại trang để xem ngay →</a>';
+            (batchAbortRequested ? "Đã tạm dừng: " : "Hoàn tất: ") +
+            "tạo được <strong>+" + totalCreated + "</strong> ảnh bìa · " +
+            "còn thiếu <strong>" + remPending + "</strong> · " +
+            "cần thử lại <strong>" + remFailed + "</strong>. " +
+            '<a href="' + window.location.pathname + window.location.search + '">Tải lại trang để xem ảnh mới →</a>';
         }
       } catch (_err) {
-        if (statusEl) statusEl.textContent = "Có lỗi khi tạo ảnh bìa. Bạn vẫn có thể đặt thủ công ở từng clip.";
+        if (statusEl) statusEl.textContent = "Có lỗi khi tạo ảnh bìa theo lô. Bạn vẫn có thể thử lại hoặc đặt thủ công ở từng clip.";
       } finally {
         allBtns.forEach(function (b) { b.disabled = false; });
+        stopBtns.forEach(function (b) { b.classList.add("hidden"); });
       }
     });
   });
