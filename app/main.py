@@ -7,7 +7,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -27,6 +27,7 @@ from app.services import (
     get_media_by_id,
     get_post_by_id,
     get_poster_candidates,
+    get_subbranch_stats,
     relink_missing_media,
     save_post,
     search_media,
@@ -51,6 +52,31 @@ def _format_date_vn(iso_str: str | None) -> str:
         yyyy, mm, dd = s[:4], s[5:7], s[8:10]
         return f"{dd}/{mm}/{yyyy}"
     return s
+
+
+def _safe_return_url(raw: str | None, fallback: str = "/library") -> str:
+    if not raw:
+        return fallback
+    val = raw.strip()
+    if val.startswith("/") and not val.startswith("//"):
+        return val
+    return fallback
+
+
+def _build_query_url(base: str, params: dict[str, Any], **overrides: Any) -> str:
+    merged = dict(params)
+    merged.update(overrides)
+    clean: list[tuple[str, str]] = []
+    for k, v in merged.items():
+        if v is None or v == "" or v is False or v == 0:
+            continue
+        if v is True:
+            clean.append((k, "1"))
+        else:
+            clean.append((k, str(v)))
+    if not clean:
+        return base
+    return f"{base}?{urlencode(clean)}"
 
 
 def _poster_path(config: AppConfig, media_id: int) -> Path:
@@ -276,11 +302,16 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
         only_txt: int = Query(default=0),
         only_missing: int = Query(default=0),
     ):
+        # Infer top-level group from dir_prefix if dir is provided without group
+        effective_group = group
+        if dir_prefix and not effective_group:
+            effective_group = dir_prefix.replace("\\", "/").strip("/").split("/")[0]
+
         with get_db(cfg.db_path) as conn:
             items, matched_aliases = search_media(
                 conn,
                 q=q,
-                group=group,
+                group=effective_group,
                 dir_prefix=dir_prefix,
                 media_type=media_type,
                 only_new=bool(only_new),
@@ -288,6 +319,7 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 only_missing=bool(only_missing),
             )
             groups = get_collection_stats(conn)
+            subbranches = get_subbranch_stats(conn, effective_group)
             oversized = [
                 dict(r)
                 for r in conn.execute(
@@ -299,6 +331,51 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
             )
             missing_poster_count = len(get_poster_candidates(conn, cfg.posters_dir, limit=200))
 
+        base_params = {
+            "q": q.strip(),
+            "group": effective_group,
+            "dir": dir_prefix.strip(),
+            "media_type": media_type,
+            "only_new": 1 if only_new else 0,
+            "only_txt": 1 if only_txt else 0,
+            "only_missing": 1 if only_missing else 0,
+        }
+        current_library_url = _build_query_url("/library", base_params)
+
+        def lib_url(**overrides: Any) -> str:
+            return _build_query_url("/library", base_params, **overrides)
+
+        group_label_map = {g["key"]: g["label"] for g in groups}
+        branch_label_map = {b["dir_rel"]: b["label"] for b in subbranches}
+
+        active_filters: list[dict[str, str]] = []
+        if base_params["q"]:
+            active_filters.append({"label": f"Từ khóa: “{base_params['q']}”", "remove_url": lib_url(q="")})
+        if base_params["group"]:
+            active_filters.append(
+                {
+                    "label": f"Nhóm: {group_label_map.get(base_params['group'], base_params['group'])}",
+                    "remove_url": lib_url(group="", dir=""),
+                }
+            )
+        if base_params["dir"]:
+            active_filters.append(
+                {
+                    "label": f"Nhánh: {branch_label_map.get(base_params['dir'], base_params['dir'])}",
+                    "remove_url": lib_url(dir=""),
+                }
+            )
+        if base_params["media_type"] == "video":
+            active_filters.append({"label": "Loại: Video", "remove_url": lib_url(media_type="")})
+        elif base_params["media_type"] == "image":
+            active_filters.append({"label": "Loại: Ảnh", "remove_url": lib_url(media_type="")})
+        if base_params["only_new"]:
+            active_filters.append({"label": "Mục mới quét", "remove_url": lib_url(only_new=0)})
+        if base_params["only_txt"]:
+            active_filters.append({"label": "Có ghi chú TXT", "remove_url": lib_url(only_txt=0)})
+        if base_params["only_missing"]:
+            active_filters.append({"label": "Tệp tạm thiếu", "remove_url": lib_url(only_missing=0)})
+
         return templates.TemplateResponse(
             request,
             "library.html",
@@ -307,9 +384,10 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 "library",
                 items=items,
                 groups=groups,
+                subbranches=subbranches,
                 oversized=oversized,
                 q=q,
-                group=group,
+                group=effective_group,
                 dir_prefix=dir_prefix,
                 media_type=media_type,
                 only_new=bool(only_new),
@@ -318,6 +396,9 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 matched_aliases=matched_aliases,
                 scan_seq=scan_seq,
                 missing_poster_count=missing_poster_count,
+                lib_url=lib_url,
+                active_filters=active_filters,
+                current_library_url=current_library_url,
             ),
         )
 
@@ -325,7 +406,13 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
     # 3. CHI TIẾT MEDIA
     # ------------------------------------------------------------------
     @app.get("/media/{media_id}", response_class=HTMLResponse)
-    def media_detail_page(request: Request, media_id: int):
+    def media_detail_page(
+        request: Request,
+        media_id: int,
+        return_to: str = Query(default=""),
+    ):
+        safe_return = _safe_return_url(return_to, fallback="/library")
+        has_custom_return = bool(return_to.strip()) and safe_return != "/library"
         with get_db(cfg.db_path) as conn:
             item = get_media_by_id(conn, media_id)
             if not item:
@@ -361,6 +448,8 @@ def create_app(config: AppConfig | None = None, auto_init_scan: bool = True) -> 
                 same_dir_txts=same_dir_txts,
                 other_txts=other_txts,
                 available_targets=available_targets,
+                return_to=safe_return,
+                has_custom_return=has_custom_return,
             ),
         )
 

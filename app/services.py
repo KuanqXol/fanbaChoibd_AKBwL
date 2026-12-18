@@ -824,6 +824,42 @@ def get_collection_stats(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
+def get_subbranch_stats(conn: sqlite3.Connection, group: str) -> list[dict[str, Any]]:
+    """Return readable sub-directory branches inside a top-level collection group (e.g. Anni, xào cúp pồ)."""
+    if not group or group == "root":
+        return []
+    rows = conn.execute(
+        """
+        SELECT dir_rel, COUNT(*) AS total
+        FROM media
+        WHERE is_missing = 0 AND collection_group = ? AND dir_rel != ?
+        GROUP BY dir_rel
+        ORDER BY dir_rel ASC
+        """,
+        (group, group),
+    ).fetchall()
+    short_labels = {
+        "Anni/AKB 10 anni": "10 năm",
+        "Anni/AKB 20 anni": "20 năm",
+        "Anni/Team K - 20 anni": "Team K",
+        "Anni/Team B - 20 anni": "Team B",
+        "xào cúp pồ/Mayuki": "Mayuki",
+        "xào cúp pồ/Mayuki/sinh nhật": "Mayuki · Sinh nhật",
+        "xào cúp pồ/KojiYuu": "KojiYuu",
+        "xào cúp pồ/AtsuMina": "AtsuMina",
+        "xào cúp pồ/DoubleMatsui": "DoubleMatsui",
+        "xào cúp pồ/SayuMai": "SayuMai",
+    }
+    return [
+        {
+            "dir_rel": r["dir_rel"],
+            "label": short_labels.get(r["dir_rel"], r["dir_rel"].rsplit("/", 1)[-1]),
+            "total": r["total"],
+        }
+        for r in rows
+    ]
+
+
 def get_featured_collections(
     conn: sqlite3.Connection,
     posters_dir: Path,
@@ -838,7 +874,7 @@ def get_featured_collections(
             "key": "mayuki",
             "title": "Mayuki",
             "subtitle": "Những khoảnh khắc, sinh nhật và bài lưu về Mayuyu & Yukirin.",
-            "url": "/library?dir=x%C3%A0o+c%C3%BAp+p%E1%BB%93%2FMayuki",
+            "url": "/library?group=x%C3%A0o+c%C3%BAp+p%E1%BB%93&dir=x%C3%A0o+c%C3%BAp+p%E1%BB%93%2FMayuki",
             "where": "is_missing = 0 AND (dir_rel = 'xào cúp pồ/Mayuki' OR dir_rel LIKE 'xào cúp pồ/Mayuki/%')",
             "params": (),
             "min_items": 2,
@@ -854,8 +890,8 @@ def get_featured_collections(
         },
         {
             "key": "anni",
-            "title": "Kỷ niệm 20 năm",
-            "subtitle": "Hội ngộ thế hệ đầu, Team K, Team B và dấu mốc sân khấu.",
+            "title": "Kỷ niệm",
+            "subtitle": "Các dấu mốc 10 năm, 20 năm, Team K và Team B của AKB48.",
             "url": "/library?group=Anni",
             "where": "is_missing = 0 AND collection_group = ?",
             "params": ("Anni",),

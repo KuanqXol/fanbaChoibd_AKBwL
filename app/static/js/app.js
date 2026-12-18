@@ -18,7 +18,7 @@
     }
   });
 
-  // 2. Scan button loading indicator
+  // 2. Scan button loading indicator + instant filter auto-submit
   document.querySelectorAll("form[data-scan-form]").forEach(function (form) {
     form.addEventListener("submit", function () {
       const btn = form.querySelector("button[type='submit']");
@@ -26,6 +26,12 @@
         btn.disabled = true;
         btn.textContent = "Đang quét thư mục…";
       }
+    });
+  });
+
+  document.querySelectorAll("form[data-auto-filter-form] [data-auto-submit]").forEach(function (el) {
+    el.addEventListener("change", function () {
+      if (el.form) el.form.submit();
     });
   });
 

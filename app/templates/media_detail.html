@@ -4,9 +4,12 @@
 {% block content %}
   {% set item_has_poster = has_poster(item) %}
   <div class="article-top-bar">
-    <a class="btn btn-sm btn-ghost" href="/library">← Quay lại Thư viện</a>
+    <a class="btn btn-sm btn-ghost" href="{{ return_to }}">
+      {% if has_custom_return %}← Quay lại danh sách đang duyệt{% else %}← Quay lại Thư viện{% endif %}
+    </a>
     <div class="header-actions">
       <form action="/media/{{ item.id }}/favorite" method="post">
+        <input type="hidden" name="next_url" value="/media/{{ item.id }}{% if has_custom_return %}?return_to={{ return_to | urlencode }}{% endif %}">
         <button type="submit" class="btn btn-sm btn-ghost btn-fav {% if item.is_favorite %}is-active{% endif %}">
           {% if item.is_favorite %}♥ Đã lưu{% else %}♡ Lưu yêu thích{% endif %}
         </button>
